@@ -1,5 +1,7 @@
 # BlenderMentor
 
+**English** | [日本語](README.ja.md)
+
 ![BlenderMentor Banner](images/LogoType.png)
 
 [![Website](https://img.shields.io/badge/Website-blendermentor.org-4B8BBE?style=flat&logo=world&logoColor=white)](https://www.blendermentor.org)
