@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "table_basics",
+  "title": "立方体からテーブルを作る",
+  "difficulty": "beginner",
+  "objectives": [
+    "標準の新規シーンで、軸を指定して立方体を変形し、脚を複製して配置します。",
+    "3Dカーソルは原点に置き、オブジェクトモードで始めます。各操作は自分で確認してから完了ボタンを押してください。"
+  ],
+  "steps": [
+    {
+      "id": "select", "title": "天板の準備",
+      "instruction": "3Dビューポートで中央の立方体だけを選択してください。",
+      "highlight": {"level":"area","space":"VIEW_3D"},
+      "hints": ["アウトライナーの Cube をクリックしても選択できます。"]
+    },
+    {
+      "id": "flatten", "title": "天板を薄くする",
+      "instruction": "立方体をZ軸方向に0.05倍します。",
+      "shortcut": ["S","Z","0.05","Enter"],
+      "explanation": "元の高さが2なので、天板の厚みは0.1になります。",
+      "hints": ["マウスを3Dビューポートに戻してからキーを押します。"]
+    },
+    {
+      "id": "raise", "title": "天板を持ち上げる",
+      "instruction": "Z軸方向に1.05移動してください。",
+      "shortcut": ["G","Z","1.05","Enter"],
+      "explanation": "天板の下面が高さ1に来ます。"
+    },
+    {
+      "id": "apply", "title": "スケールを適用する",
+      "instruction": "適用メニューでスケールを選びます。",
+      "shortcut": ["Ctrl+A","スケール"],
+      "hints": ["Nキーでサイドバーを開き、寸法はそのままでスケールが全軸1になったことを確認します。"]
+    },
+    {
+      "id": "add", "title": "脚の材料を追加する",
+      "instruction": "原点に新しい立方体を追加します。",
+      "shortcut": ["Shift+A","メッシュ","立方体"],
+      "hints": ["追加直後は天板と重なって見えます。"]
+    },
+    {
+      "id": "leg", "title": "1本目の脚を作る",
+      "instruction": "全体を0.05倍し、次にZ方向だけ10倍します。GでXに0.85、Yに0.85、Zに0.5ずつ移動します。",
+      "shortcut": ["S 0.05 Enter","S Z 10 Enter","G X 0.85 Enter","G Y 0.85 Enter","G Z 0.5 Enter"],
+      "hints": ["寸法は0.1 × 0.1 × 1です。脚の上端が天板の下面に接します。"]
+    },
+    {
+      "id": "duplicate", "title": "残りの脚を複製する",
+      "instruction": "選択中の脚を複製してX方向に−1.7移動します。新しい脚からY方向に−1.7、最後にX方向に1.7と、複製と移動を繰り返します。",
+      "shortcut": ["Shift+D X -1.7 Enter","Shift+D Y -1.7 Enter","Shift+D X 1.7 Enter"],
+      "hints": ["複製するたびに、新しい脚だけが選択されます。"]
+    },
+    {
+      "id": "inspect", "title": "完成形を確認する",
+      "instruction": "視点を回して下からも眺め、天板の四隅に脚が1本ずつあり、床から浮いていないことを確認します。",
+      "hints": ["各脚の中心はXとYがそれぞれ±0.85、Zが0.5です。"]
+    }
+  ]
+}
