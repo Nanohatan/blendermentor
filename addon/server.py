@@ -109,16 +109,41 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
             raise LessonError("If-Matchの形式が正しくありません")
         return generation, int(number)
 
+    def _lesson_length(self):
+        """Content-Length as one plain number; no other framing is accepted."""
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise LessonError("Transfer-Encodingには対応していません")
+        values = self.headers.get_all("Content-Length") or ["0"]
+        value = values[0].strip()
+        if len(values) != 1 or not (value.isascii() and value.isdigit()):
+            raise LessonError("Content-Lengthが正しくありません")
+        size = int(value)
+        if size > MAX_LESSON_BYTES:
+            raise PayloadTooLarge("教材は1 MiB以内にしてください")
+        return size
+
     def _lesson_body(self, size):
-        """Read exactly `size` bytes within BODY_TIMEOUT, or refuse the request."""
+        """Read exactly `size` bytes before an absolute deadline, or refuse.
+
+        The socket timeout is reset to the time left before every read, so a
+        client trickling bytes cannot keep the request alive past the deadline.
+        """
+        deadline = time.monotonic() + BODY_TIMEOUT
+        chunks, received = [], 0
         try:
-            self.connection.settimeout(BODY_TIMEOUT)
-            body = self.rfile.read(size)
+            while received < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(size - received)
+                if not chunk:
+                    raise LessonError("本文を最後まで受け取れませんでした")
+                chunks.append(chunk)
+                received += len(chunk)
         except OSError:  # includes socket timeouts
             raise RequestTimeout("本文を時間内に受け取れませんでした") from None
-        if len(body) != size:
-            raise LessonError("本文を最後まで受け取れませんでした")
-        return body
+        return b"".join(chunks)
 
     def _lesson_action(self):
         try:
@@ -126,14 +151,7 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
             action = self._request_path()[len(LESSON_PREFIX):]
             if action not in LESSON_ACTIONS:
                 raise NotFound("不明な操作です")
-            try:
-                size = int(self.headers.get("Content-Length", 0))
-            except ValueError:
-                raise LessonError("Content-Lengthが正しくありません") from None
-            if size < 0:
-                raise LessonError("Content-Lengthが正しくありません")
-            if size > MAX_LESSON_BYTES:
-                raise PayloadTooLarge("教材は1 MiB以内にしてください")
+            size = self._lesson_length()
             if self.headers.get_content_type() != "application/json":
                 raise UnsupportedMediaType("JSON形式で送信してください")
             generation, revision = self._lesson_revision()

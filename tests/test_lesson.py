@@ -833,6 +833,36 @@ class CodexM1Review(unittest.TestCase):
         self.assertEqual("running", server.session.status()["state"])
 
 
+class RequestFraming(unittest.TestCase):
+    """Codex final M1 review: ambiguous body framing is refused before any change."""
+
+    def setUp(self):
+        patcher = patch.object(server, "session", Session())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        call("load", SAMPLE)
+        call("start")
+
+    def raw(self, extra_headers, body=b""):
+        lines = ["POST /api/lesson/stop HTTP/1.0", f"Host: {HOST}", "Content-Type: application/json",
+                 f'If-Match: "{revision()}"', *extra_headers]
+        sock = MagicMock()
+        sock.makefile.return_value = BytesIO(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
+        server.BlenderMentorHTTPHandler(sock, ("127.0.0.1", 0), None)
+        response = b"".join(c.args[0] for c in sock.sendall.call_args_list)
+        return int(response.split()[1])
+
+    def test_duplicate_or_odd_lengths_and_transfer_encoding(self):
+        for headers in (["Content-Length: 0", "Content-Length: 10"],
+                        ["Transfer-Encoding: chunked"],
+                        ["Transfer-Encoding: chunked", "Content-Length: 0"],
+                        ["Content-Length: +0"], ["Content-Length: 0x0"], ["Content-Length: ０"]):
+            with self.subTest(headers=headers):
+                self.assertEqual(400, self.raw(headers))
+        self.assertEqual("running", server.session.status()["state"])
+        self.assertEqual(200, self.raw(["Content-Length: 0"]))
+
+
 class BodyTimeout(LiveServer):
     """A request whose body never arrives is answered with 408 and changes nothing."""
 
@@ -851,6 +881,37 @@ class BodyTimeout(LiveServer):
             reply = b"".join(chunks).decode("utf-8", "replace")
         self.assertIn(" 408 ", reply.splitlines()[0])
         self.assertIn("request_timeout", reply)
+        self.assertEqual("idle", self.session.status()["state"])
+
+    def test_trickled_body_hits_the_absolute_deadline(self):
+        import socket
+        import time as clock
+        status = self.request("status")[1]
+        port = self.httpd.server_address[1]
+        with patch.object(server, "BODY_TIMEOUT", 0.5), \
+                socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall((f"POST /api/lesson/load HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n"
+                          f"Content-Type: application/json\r\nContent-Length: 20\r\n"
+                          f'If-Match: "{tag(status)}"\r\n\r\n').encode())
+            started = clock.monotonic()
+            try:
+                for byte in b'{"schema_version": 1':  # one byte every 0.1 s, never idle for long
+                    sock.sendall(bytes([byte]))
+                    clock.sleep(0.1)
+            except OSError:
+                pass  # the server answered and closed early, as intended
+            chunks = []
+            try:
+                while chunk := sock.recv(4096):
+                    chunks.append(chunk)
+            except ConnectionResetError:
+                # Closing with unread bytes may reset the connection and drop
+                # the 408 reply; the early close itself shows the cut-off.
+                pass
+        reply = b"".join(chunks).decode("utf-8", "replace")
+        if reply:
+            self.assertIn(" 408 ", reply.splitlines()[0])
+        self.assertLess(clock.monotonic() - started, 3)
         self.assertEqual("idle", self.session.status()["state"])
 
     # The inherited LiveServer tests are not repeated here.
