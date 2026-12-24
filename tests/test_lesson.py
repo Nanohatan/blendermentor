@@ -340,6 +340,9 @@ STEP_CHANGES = [
         {"check": "objects", "match": {"location": [0, 0, "1"]}, "count": 1},
         {"check": "objects", "match": {"location": [0, 0, 2e6]}, "count": 1},
         {"check": "objects", "match": {"dimensions": [2, 2, 0.1], "tolerance": 0}, "count": 1},
+        {"check": "objects", "match": {"dimensions": [2, 2, 0.1], "tolerance": 1e-7}, "count": 1},
+        {"check": "objects", "match": {"dimensions": [2, 2, 0.1], "tolerance": 1e-6}, "count": 1},
+        {"check": "objects", "match": {"rotation": [0, 0, 0], "angle_tolerance": 1e-13}, "count": 1},
         {"check": "objects", "match": {"rotation": [0, 0, 90], "angle_tolerance": 5}, "count": 1},
         {"check": "objects", "match": {"scale": [1, 1, 1], "name": "Cube"}, "count": 1},
         {"check": "objects", "match": {"type": "MESH"}},
@@ -1408,8 +1411,9 @@ class CodexM2TransformReReview(unittest.TestCase):
     def test_rounding_allowance_is_not_a_share_of_the_coordinates(self):
         far = {"check": "objects", "match": {"location": [1000000, 0, 0], "tolerance": 0.00001}, "count": 1}
         self.assertEqual("fail", judge(far, snapshot=scene(obj(location=(999999.9995, 0, 0))))["result"])
-        tiny = {"check": "objects", "match": {"location": [0, 0, 0], "tolerance": 1e-12}, "count": 1}
-        self.assertEqual("fail", judge(tiny, snapshot=scene(obj(location=(5e-10, 0, 0))))["result"])
+        tiny = {"check": "objects", "match": {"location": [0, 0, 0], "tolerance": 1e-6}, "count": 1}
+        self.assertEqual("fail", judge(tiny, snapshot=scene(obj(location=(1.5e-6, 0, 0))))["result"])
+        self.assertEqual("pass", judge(tiny, snapshot=scene(obj(location=(1e-6, 0, 0))))["result"])
         spin = {"check": "objects", "match": {"rotation": [0, 0, 0], "angle_tolerance": 0.001}, "count": 1}
         self.assertEqual("fail", judge(spin, snapshot=scene(obj(rotation=(0, 0, 720.01))))["result"])
         self.assertEqual("pass", judge(spin, snapshot=scene(obj(rotation=(0, 0, 720.001))))["result"])
@@ -1455,3 +1459,35 @@ class CodexM2TransformReReview(unittest.TestCase):
         message = judge(check, snapshot=scene(obj(selected=True, location=(1.0004, 0, 0))))["messages"][1]
         self.assertIn("1.0004", message)
         self.assertIn("±0.0001", message)
+
+
+class CodexM2TransformFinalReview(unittest.TestCase):
+    """Codex second re-review of M2-02..04 (3826308)."""
+
+    def test_rotation_boundaries(self):
+        exact = {"check": "objects", "match": {"rotation": [0, 0, 0.05], "angle_tolerance": 0.05}, "count": 1}
+        self.assertEqual("pass", judge(exact, snapshot=scene(obj(rotation=(0, 0, 0))))["result"])
+        self.assertEqual("pass", judge(exact, snapshot=scene(obj(rotation=(0, 0, 360.1))))["result"])
+        self.assertEqual("fail", judge(exact, snapshot=scene(obj(rotation=(0, 0, 0.1001))))["result"])
+        tight = {"check": "objects", "match": {"rotation": [0, 0, 0], "angle_tolerance": 1e-6}, "count": 1}
+        self.assertEqual("fail", judge(tight, snapshot=scene(obj(rotation=(0, 0, 2e-6))))["result"])
+
+    def test_certain_objects_off_their_spot_fail_despite_unknowns(self):
+        at = {"check": "objects_at", "match": {"type": "MESH", "vertices": 8}, "locations": [[0, 0, 0]]}
+        aside = obj("Certain", location=(1, 0, 0), mesh={"vertices": 8, "faces": 6})
+        editing = obj("Editing", location=(0, 0, 0), mesh=None)
+        result = judge(at, snapshot=scene(aside, editing))
+        self.assertEqual("fail", result["result"])
+        self.assertTrue(any("Certain" in m for m in result["messages"]))
+        self.assertEqual("unknown", judge(at, snapshot=scene(editing))["result"])
+
+    def test_allowance_never_dominates_the_tolerance(self):
+        self.assertFalse(checks.within(1000000, 999999.9999999997, 1e-12))
+        self.assertTrue(checks.within(1.01, 1, 0.01))
+        self.assertTrue(checks.within(-0.86, -0.85, 0.01))
+
+    def test_smallest_tolerance_is_readable(self):
+        check = {"check": "selection", "match": {"location": [1, 0, 0], "tolerance": 1e-6}}
+        message = judge(check, snapshot=scene(obj(selected=True, location=(1.000004, 0, 0))))["messages"][1]
+        self.assertIn("1.000004", message)
+        self.assertIn("±0.000001", message)

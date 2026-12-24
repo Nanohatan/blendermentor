@@ -70,7 +70,8 @@ def within(actual, wanted, limit, gap=None):
     subtraction itself (1.01 vs 1 with tolerance 0.01 is a pass), a few ULPs
     of the operands, never a share of the tolerance."""
     gap = abs(actual - wanted) if gap is None else gap
-    return gap <= limit + 4 * math.ulp(max(abs(actual), abs(wanted), limit))
+    allowance = min(4 * math.ulp(max(abs(actual), abs(wanted), limit)), limit * 1e-6)
+    return gap <= limit + allowance
 
 
 def is_count(value):
@@ -172,6 +173,7 @@ def evaluate(validation, snapshot):
 
 DEFAULT_TOLERANCE = 0.01       # Blender units for location, dimensions and scale
 DEFAULT_ANGLE_TOLERANCE = 1.0  # degrees
+MIN_TOLERANCE = 1e-6
 MAX_LOCATIONS = 20
 OBJECT_TYPES = ("MESH", "CURVE", "SURFACE", "META", "FONT", "EMPTY", "LIGHT", "CAMERA",
                 "ARMATURE", "LATTICE", "GREASEPENCIL", "GPENCIL", "CURVES", "POINTCLOUD",
@@ -200,7 +202,8 @@ def parse_match(data, path, location=True):
             require(is_vector(data[key]), f"{path}.{key}")
     for key in ("tolerance", "angle_tolerance"):
         if key in data:
-            require(is_number(data[key]) and 0 < data[key] <= 1000, f"{path}.{key}")
+            # Below MIN_TOLERANCE a tolerance is finer than Blender's float precision.
+            require(is_number(data[key]) and MIN_TOLERANCE <= data[key] <= 1000, f"{path}.{key}")
     for extra in MATCH_PARSERS:
         extra(data, path)
 
@@ -214,7 +217,7 @@ def fmt(value, limit=DEFAULT_TOLERANCE):
 
 def angle_gap(a, b):
     """Smallest difference between two angles in degrees (350° vs 10° → 20°)."""
-    return abs((a - b + 180.0) % 360.0 - 180.0)
+    return abs(math.remainder(a - b, 360.0))
 
 
 def differences(obj, match):
@@ -289,24 +292,21 @@ objects_check.parser = _parse_objects
 kind("objects", {"match", "count"})(objects_check)
 
 
-def assign(locations, objects, tol):
-    """Locations left without an object of their own (empty: every spot is taken).
+def _near(obj, point, tol):
+    location = obj.get("location")   # unreadable: may stand anywhere
+    return not is_reading(location) or all(within(a, b, tol) for a, b in zip(location, point))
 
-    Maximum bipartite matching by augmenting paths (Kuhn): polynomial even
-    with 20 overlapping spots, and when objects are too few only the spots
-    a maximum matching leaves free are reported, not the correctly placed ones.
-    An object whose location cannot be read may stand anywhere.
+
+def _unmatched(left, right, linked):
+    """Indexes of ``left`` a maximum bipartite matching leaves unmatched.
+
+    Augmenting paths (Kuhn): polynomial even with 20 overlapping spots.
     """
-    def near(obj, point):
-        location = obj.get("location")
-        return not is_reading(location) or all(
-            within(a, b, tol) for a, b in zip(location, point))
-
-    candidates = [[j for j, obj in enumerate(objects) if near(obj, point)] for point in locations]
-    owner = {}  # object index -> spot index
+    edges = [[j for j, r in enumerate(right) if linked(l, r)] for l in left]
+    owner = {}  # right index -> left index
 
     def augment(i, seen):
-        for j in candidates[i]:
+        for j in edges[i]:
             if j not in seen:
                 seen.add(j)
                 if j not in owner or augment(owner[j], seen):
@@ -314,8 +314,22 @@ def assign(locations, objects, tol):
                     return True
         return False
 
-    taken = {i for i in range(len(locations)) if augment(i, set())}
-    return [p for i, p in enumerate(locations) if i not in taken]
+    return [i for i in range(len(left)) if not augment(i, set())]
+
+
+def assign(locations, objects, tol):
+    """Locations left without an object of their own (empty: every spot is taken).
+
+    When objects are too few, only the spots a maximum matching leaves free
+    are reported, not the correctly placed ones.
+    """
+    free = _unmatched(locations, objects, lambda p, o: _near(o, p, tol))
+    return [locations[i] for i in free]
+
+
+def strays(objects, locations, tol):
+    """Objects that cannot each get a spot of their own."""
+    return [objects[i] for i in _unmatched(objects, locations, lambda o, p: _near(o, p, tol))]
 
 
 def objects_at_check(data, snapshot):
@@ -342,6 +356,13 @@ def objects_at_check(data, snapshot):
     if missing:
         spots = "、".join("(" + ", ".join(fmt(v, tol) for v in p) + ")" for p in missing[:4])
         messages.append(f"次の位置に置かれていません: {spots}")
+    # With exact, every certain match needs a spot of its own as well. A
+    # matching that covers all certain objects and one that covers all spots
+    # imply one covering both (Mendelsohn-Dulmage), so the two checks suffice.
+    extra = strays(found, locations, tol) if exact and not messages else []
+    if extra:
+        names = "、".join(o["name"] for o in extra[:4])
+        messages.append(f"決められた位置にない余分なオブジェクトがあります: {names}")
     if messages:
         return failure(data, messages[0], *messages[1:])
     certain = not assign(locations, placed, tol) and (

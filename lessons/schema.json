@@ -84,8 +84,8 @@
         "rotation": {"$ref": "#/$defs/vector"},
         "scale": {"$ref": "#/$defs/vector"},
         "dimensions": {"$ref": "#/$defs/vector"},
-        "tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
-        "angle_tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+        "tolerance": {"type": "number", "minimum": 0.000001, "maximum": 1000},
+        "angle_tolerance": {"type": "number", "minimum": 0.000001, "maximum": 1000},
         "vertices": {"$ref": "#/$defs/count"},
         "faces": {"$ref": "#/$defs/count"}
       },
