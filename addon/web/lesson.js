@@ -8,10 +8,13 @@
   const connection = document.querySelector("#lessonConnection");
   const TIMEOUT_MS = 8000;
   const STATUS = "/api/lesson/status";
-  // revision: the version the view shows, sent as If-Match with every change.
+  // shown: the version tag ("<session>.<revision>") of the rendered view, sent
+  // as If-Match with every change. The session part changes when Blender
+  // restarts, so a view from an earlier run never matches a new lesson.
   // busy: a change is in flight; further clicks are ignored until it settles.
   // sequence: bumped by each change so a poll that started earlier is dropped.
-  let revision, busy = false, polling = false, sequence = 0, fileLocked = false;
+  let shown, busy = false, polling = false, sequence = 0, fileLocked = false, fileBase;
+  const tagOf = data => data.session + "." + data.revision;
 
   async function fetchJSON(url, options = {}) {
     // The timeout covers the whole exchange: headers and body.
@@ -38,7 +41,7 @@
       failure.code = data && data.code;
       throw failure;
     }
-    if (!data || typeof data.revision !== "number") {
+    if (!data || typeof data.revision !== "number" || typeof data.session !== "string") {
       throw new Error("Blenderからの応答を読み取れません");
     }
     return data;
@@ -59,7 +62,7 @@
       const data = await fetchJSON(STATUS);
       if (ticket !== sequence || busy) return;  // a change started meanwhile
       connection.textContent = "";
-      if (revision !== data.revision) render(data);
+      if (shown !== tagOf(data)) render(data);
     } catch (e) {
       if (ticket === sequence) connection.textContent = e.message;
     } finally {
@@ -84,7 +87,7 @@
     setBusy(true);
     error.textContent = "";
     try {
-      if (revision === undefined) {
+      if (shown === undefined) {
         // The shown view is not tied to a revision (after a failure, or before
         // the first poll). Never apply a change to a state the user has not
         // seen: show the latest state and let them act again. Loading into an
@@ -98,7 +101,7 @@
       }
       const data = await fetchJSON("/api/lesson/" + action, {
         method: "POST",
-        headers: {"Content-Type": "application/json", "If-Match": '"' + revision + '"'},
+        headers: {"Content-Type": "application/json", "If-Match": '"' + shown + '"'},
         body: payload,
       });
       render(data);
@@ -109,7 +112,7 @@
       // After a timeout the change may still have been applied; after a
       // conflict the view is outdated. Either way the shown view is no longer
       // a known revision until the server's state has been rendered.
-      revision = undefined;
+      shown = undefined;
       await resync();
     } finally {
       setBusy(false);
@@ -146,7 +149,7 @@
   }
 
   function render(data) {
-    revision = data.revision;
+    shown = tagOf(data);
     body.replaceChildren();
     function add(tag, text = "") {
       const el = document.createElement(tag);
@@ -199,10 +202,18 @@
     button("終了", "stop");
   }
 
+  // The file dialog can stay open while polling renders a newer state; the
+  // chosen file must replace what was on screen when the dialog was opened.
+  file.onclick = () => { fileBase = shown; };
   file.onchange = () => {
     const selected = file.files[0];
     file.value = "";
-    if (selected) act("load", selected);
+    if (!selected) return;
+    if (fileBase !== shown) {
+      error.textContent = "ファイルを選んでいる間に表示が更新されました。内容を確認してからもう一度選んでください";
+      return;
+    }
+    act("load", selected);
   };
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;

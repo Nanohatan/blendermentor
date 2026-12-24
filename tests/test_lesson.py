@@ -69,8 +69,13 @@ def http(method, path, body=b"", **headers):
     return int(status_line.split()[1]), received, json.loads(payload) if payload else None
 
 
+def tag(status):
+    return f'{status["session"]}.{status["revision"]}'
+
+
 def revision():
-    return http("GET", "/api/lesson/status")[2]["revision"]
+    """The current version tag ("<session>.<revision>") as If-Match expects it."""
+    return tag(http("GET", "/api/lesson/status")[2])
 
 
 def call(action, body=b"", **headers):
@@ -150,7 +155,7 @@ class Lessons(unittest.TestCase):
             for i in range(8):
                 code, head, state = http("GET", "/api/lesson/status")
                 self.assertEqual(i, state["index"])
-                self.assertEqual(f'"{state["revision"]}"', head["ETag"])
+                self.assertEqual(f'"{tag(state)}"', head["ETag"])
                 result = call("complete-step", If_Match=head["ETag"])
                 with self.assertRaises(HTTPError) as error:
                     call("complete-step", If_Match=head["ETag"])
@@ -188,9 +193,9 @@ class HTTPProtection(unittest.TestCase):
         self.assertEqual(before, http("GET", "/api/lesson/status")[2])
 
     def test_same_origin_post_is_accepted(self):
-        for origin in ("http://127.0.0.1:8765", "http://localhost:8765"):
-            with self.subTest(origin=origin):
-                self.assertEqual(200, self.post("hint", Origin=origin)[0])
+        for host in ("127.0.0.1:8765", "localhost:8765"):
+            with self.subTest(host=host):
+                self.assertEqual(200, self.post("hint", Host=host, Origin="http://" + host)[0])
 
     def test_dns_rebinding_host_is_rejected(self):
         for host in ("evil.example:8765", "127.0.0.1:9999", None):
@@ -209,7 +214,7 @@ class HTTPProtection(unittest.TestCase):
 
     def test_if_match_is_required_and_parsed_strictly(self):
         self.assertRejected(428, "precondition_required", self.post("stop", If_Match=None))
-        for value in ("*", '"1', "abc", "-1", '"١"', ""):
+        for value in ("*", '"1', "abc", "-1", '"١"', "", "1", '"1"', "zzzzzzzz.1", "abcdef01.x"):
             with self.subTest(value=value):
                 self.assertRejected(400, "invalid_request", self.post("stop", If_Match=value))
         self.assertEqual("running", http("GET", "/api/lesson/status")[2]["state"])
@@ -222,7 +227,8 @@ class HTTPProtection(unittest.TestCase):
         self.assertRejected(400, "invalid_request", self.post("load", Content_Length="-1"))
         self.assertRejected(400, "invalid_request", self.post("load", Content_Length="x"))
         self.assertRejected(415, "unsupported_media_type", self.post("hint", Content_Type="text/plain"))
-        self.assertRejected(412, "stale_revision", self.post("hint", If_Match='"0"'))
+        self.assertRejected(412, "stale_revision",
+                            self.post("hint", If_Match=f'"{server.session.generation}.0"'))
         self.assertEqual(200, self.post("pause")[0])
         self.assertRejected(409, "invalid_transition", self.post("complete-step"))
         self.assertEqual(200, self.post("resume")[0])
@@ -637,20 +643,20 @@ class LiveServer(unittest.TestCase):
     def test_full_lesson_over_the_socket(self):
         code, status = self.request("status")
         self.assertEqual((200, "idle"), (code, status["state"]))
-        code, status = self.request("load", SAMPLE, status["revision"])
+        code, status = self.request("load", SAMPLE, tag(status))
         self.assertEqual(200, code)
-        _, status = self.request("start", revision=status["revision"])
+        _, status = self.request("start", revision=tag(status))
         for _ in range(8):
-            code, status = self.request("complete-step", revision=status["revision"])
+            code, status = self.request("complete-step", revision=tag(status))
             self.assertEqual(200, code)
         self.assertEqual("completed", status["state"])
         self.assertEqual(list(range(8)), status["done"])
 
     def test_concurrent_changes_with_one_revision_apply_once(self):
-        _, status = self.request("load", SAMPLE, self.request("status")[1]["revision"])
-        _, status = self.request("start", revision=status["revision"])
+        _, status = self.request("load", SAMPLE, tag(self.request("status")[1]))
+        _, status = self.request("start", revision=tag(status))
         with ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(lambda _: self.request("complete-step", revision=status["revision"]),
+            results = list(pool.map(lambda _: self.request("complete-step", revision=tag(status)),
                                     range(8)))
         codes = sorted(code for code, _ in results)
         self.assertEqual([200] + [412] * 7, codes)
@@ -659,7 +665,7 @@ class LiveServer(unittest.TestCase):
 
     def test_cross_site_requests_are_refused_on_the_socket(self):
         _, status = self.request("status")
-        code, data = self.request("load", SAMPLE, status["revision"], Origin="https://evil.example")
+        code, data = self.request("load", SAMPLE, tag(status), Origin="https://evil.example")
         self.assertEqual((403, "forbidden_origin"), (code, data["code"]))
         self.assertEqual("idle", self.session.status()["state"])
 
@@ -788,3 +794,66 @@ class PanelSize(unittest.TestCase):
         labels = layout.sink["labels"]
         self.assertLessEqual(len(labels), navigator.MAX_PANEL_LINES + 2)
         self.assertIn("続きはブラウザ", labels[-1])
+
+
+class CodexM1Review(unittest.TestCase):
+    """Codex review of custom..0036f8b: generation, body integrity, origin pairing."""
+
+    def setUp(self):
+        patcher = patch.object(server, "session", Session())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        call("load", SAMPLE)
+        call("start")
+
+    def test_view_from_an_earlier_blender_run_is_stale(self):
+        old = Session()                      # the previous run reached the same revision
+        old.apply("load", SAMPLE)
+        old.apply("start")
+        self.assertEqual(old.revision, server.session.revision)
+        code, _, data = http("POST", "/api/lesson/stop", If_Match=f'"{tag(old.status())}"')
+        self.assertEqual((412, "stale_revision"), (code, data["code"]))
+        self.assertIn("再起動", data["error"])
+        self.assertEqual("running", server.session.status()["state"])
+
+    def test_truncated_body_changes_nothing(self):
+        before = server.session.status()
+        code, _, data = http("POST", "/api/lesson/select", b"1", Content_Length="2",
+                             If_Match=f'"{revision()}"')
+        self.assertEqual((400, "invalid_request"), (code, data["code"]))
+        self.assertEqual(before, server.session.status())
+
+    def test_origin_must_pair_with_host(self):
+        for host, origin in (("127.0.0.1:8765", "http://localhost:8765"),
+                             ("localhost:8765", "http://127.0.0.1:8765")):
+            with self.subTest(host=host):
+                code, _, data = http("POST", "/api/lesson/stop", Host=host, Origin=origin,
+                                     If_Match=f'"{revision()}"')
+                self.assertEqual((403, "forbidden_origin"), (code, data["code"]))
+        self.assertEqual("running", server.session.status()["state"])
+
+
+class BodyTimeout(LiveServer):
+    """A request whose body never arrives is answered with 408 and changes nothing."""
+
+    def test_missing_body_times_out(self):
+        import socket
+        status = self.request("status")[1]
+        port = self.httpd.server_address[1]
+        with patch.object(server, "BODY_TIMEOUT", 0.3), \
+                socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall((f"POST /api/lesson/load HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n"
+                          f"Content-Type: application/json\r\nContent-Length: 10\r\n"
+                          f'If-Match: "{tag(status)}"\r\n\r\n').encode())
+            chunks = []
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+            reply = b"".join(chunks).decode("utf-8", "replace")
+        self.assertIn(" 408 ", reply.splitlines()[0])
+        self.assertIn("request_timeout", reply)
+        self.assertEqual("idle", self.session.status()["state"])
+
+    # The inherited LiveServer tests are not repeated here.
+    test_full_lesson_over_the_socket = None
+    test_concurrent_changes_with_one_revision_apply_once = None
+    test_cross_site_requests_are_refused_on_the_socket = None

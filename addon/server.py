@@ -3,6 +3,7 @@
 
 import os
 import json
+import re
 import threading
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -10,7 +11,7 @@ from socketserver import ThreadingMixIn
 import bpy
 from .lesson.state import session
 from .lesson.errors import (Forbidden, LessonError, NotFound, PayloadTooLarge,
-                            PreconditionRequired, UnsupportedMediaType)
+                            PreconditionRequired, RequestTimeout, UnsupportedMediaType)
 
 _server = None
 _server_thread = None
@@ -19,6 +20,8 @@ SERVER_PORT = 8765
 LESSON_PREFIX = "/api/lesson/"
 LESSON_ACTIONS = {"load", "start", "resume", "pause", "hint", "complete-step", "select", "stop"}
 MAX_LESSON_BYTES = 1048576
+BODY_TIMEOUT = 10  # seconds to receive a lesson request body
+TAG_GENERATION = re.compile(r"[0-9a-f]{8}")
 
 
 def is_companion_connected(timeout: float = 12.0) -> bool:
@@ -65,8 +68,8 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        if "revision" in result:
-            self.send_header("ETag", f'"{result["revision"]}"')
+        if "revision" in result and "session" in result:
+            self.send_header("ETag", f'"{result["session"]}.{result["revision"]}"')
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -88,20 +91,34 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         host = (self.headers.get("Host") or "").strip().lower()
         origin = self.headers.get("Origin")
-        if host not in hosts or (
-                origin is not None and origin.strip().lower() not in {"http://" + h for h in hosts}):
+        # Origin must be the very origin the request addressed: a page on
+        # localhost talking to 127.0.0.1 is a different origin.
+        if host not in hosts or (origin is not None and origin.strip().lower() != "http://" + host):
             raise Forbidden("このAPIは同じ画面からのみ利用できます")
 
     def _lesson_revision(self):
+        """Parse If-Match "<session>.<revision>" as sent back from ETag."""
         value = self.headers.get("If-Match")
         if value is None:
             raise PreconditionRequired("If-Matchで表示中の進捗の版を指定してください")
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] == '"':
             value = value[1:-1]
-        if not value.isascii() or not value.isdigit():
+        generation, _, number = value.partition(".")
+        if not (TAG_GENERATION.fullmatch(generation) and number.isascii() and number.isdigit()):
             raise LessonError("If-Matchの形式が正しくありません")
-        return int(value)
+        return generation, int(number)
+
+    def _lesson_body(self, size):
+        """Read exactly `size` bytes within BODY_TIMEOUT, or refuse the request."""
+        try:
+            self.connection.settimeout(BODY_TIMEOUT)
+            body = self.rfile.read(size)
+        except OSError:  # includes socket timeouts
+            raise RequestTimeout("本文を時間内に受け取れませんでした") from None
+        if len(body) != size:
+            raise LessonError("本文を最後まで受け取れませんでした")
+        return body
 
     def _lesson_action(self):
         try:
@@ -119,12 +136,12 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
                 raise PayloadTooLarge("教材は1 MiB以内にしてください")
             if self.headers.get_content_type() != "application/json":
                 raise UnsupportedMediaType("JSON形式で送信してください")
-            body = self.rfile.read(size)
-            revision = self._lesson_revision()
+            generation, revision = self._lesson_revision()
+            body = self._lesson_body(size)
             value = body if action == "load" else None
             if action == "select":
                 value = json.loads(body)
-            result = session.apply(action, value, revision)
+            result = session.apply(action, value, revision, generation)
         except LessonError as exc:
             return self._lesson_error(exc)
         except (ValueError, RecursionError) as exc:

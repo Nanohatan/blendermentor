@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import secrets
 from threading import RLock
 
 from .errors import InvalidTransition, LessonError, StaleRevision
@@ -25,6 +26,9 @@ ALLOWED = {
 class Session:
     def __init__(self):
         self.lock = RLock()
+        # A new id per Session (i.e. per Blender run): revision numbers restart
+        # at 0, so a view from an earlier run must not match a new session.
+        self.generation = secrets.token_hex(4)
         self.revision = 0
         self._reset(None)
 
@@ -41,7 +45,7 @@ class Session:
 
     def status(self):
         with self.lock:
-            info = dict(state=self.state, revision=self.revision)
+            info = dict(state=self.state, revision=self.revision, session=self.generation)
             if not self.lesson:
                 return info
             step = self.lesson.steps[self.index]
@@ -57,7 +61,14 @@ class Session:
         with self.lock:
             return self.lesson.steps[self.index] if self.state == "running" else None
 
-    def _check(self, action, revision):
+    def tag(self):
+        """Version tag for ETag / If-Match: generation and revision."""
+        with self.lock:
+            return f"{self.generation}.{self.revision}"
+
+    def _check(self, action, revision, generation=None):
+        if generation is not None and generation != self.generation:
+            raise StaleRevision("Blenderが再起動されたため進捗が変わりました。表示を確認してください")
         if revision is not None and revision != self.revision:
             raise StaleRevision("進捗が変わりました。表示を確認してください")
         if self.state not in ALLOWED[action]:
@@ -65,18 +76,18 @@ class Session:
             raise InvalidTransition(
                 f"{STATE_NAMES[self.state]}のため{ACTION_NAMES[action]}はできません。{hint}")
 
-    def apply(self, action, value=None, revision=None):
+    def apply(self, action, value=None, revision=None, generation=None):
         if action not in ALLOWED:
             raise LessonError("不明な操作です")
         lesson = None
         if action == "load":
             with self.lock:
-                self._check(action, revision)
+                self._check(action, revision, generation)
             # Parse up to 1 MiB outside the lock so Blender's panel drawing,
             # which reads status() on the main thread, is not held up.
             lesson = load_lesson(value)
         with self.lock:
-            self._check(action, revision)
+            self._check(action, revision, generation)
             before = self._snapshot()
             if action == "load":
                 self._reset(lesson)

@@ -48,3 +48,8 @@ class UnsupportedMediaType(LessonError):
 class PreconditionRequired(LessonError):
     status = 428
     code = "precondition_required"
+
+
+class RequestTimeout(LessonError):
+    status = 408
+    code = "request_timeout"

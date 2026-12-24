@@ -26,7 +26,7 @@ class Element {
   }
 }
 
-const RUNNING = {state: "running", revision: 3, title: "T", objectives: [], steps: ["a", "b", "c"],
+const RUNNING = {state: "running", revision: 3, session: "s1", title: "T", objectives: [], steps: ["a", "b", "c"],
                  index: 0, done: [], instruction: "立方体を選択", explanation: "説明", shortcut: ["S"],
                  hints: [], more: false};
 
@@ -86,7 +86,7 @@ test("a double click sends one change, with If-Match", async () => {
   h.press("完了して次へ");
   await flush();
   assert.equal(h.requests.length, 1);
-  assert.equal(h.requests[0].options.headers["If-Match"], '"3"');
+  assert.equal(h.requests[0].options.headers["If-Match"], '"s1.3"');
   assert.ok(h.buttons().every(b => b.disabled), "buttons are disabled while sending");
   h.requests.shift().resolve(200, {...RUNNING, revision: 4, index: 1, done: [0]});
   await flush();
@@ -154,9 +154,9 @@ test("the first change without a known revision fetches it first", async () => {
   h.elements.lessonFile.onchange();
   await flush();
   assert.equal(h.requests[0].url, "/api/lesson/status");
-  h.requests.shift().resolve(200, {state: "idle", revision: 7});
+  h.requests.shift().resolve(200, {state: "idle", revision: 7, session: "s1"});
   await flush();
-  assert.equal(h.requests[0].options.headers["If-Match"], '"7"');
+  assert.equal(h.requests[0].options.headers["If-Match"], '"s1.7"');
 });
 
 test("read aloud uses a Japanese voice and Japanese text", async () => {
@@ -213,7 +213,7 @@ test("after a conflict, controls stay locked until the latest state is shown", a
   assert.ok(h.buttons().every(b => !b.disabled));
   h.press("完了して次へ");
   await flush();
-  assert.equal(h.requests[0].options.headers["If-Match"], '"9"');
+  assert.equal(h.requests[0].options.headers["If-Match"], '"s1.9"');
 });
 
 test("a change without a shown revision only shows the latest state", async () => {
@@ -269,4 +269,39 @@ test("a 200 response that is not lesson JSON is an error", async () => {
   h.requests.shift().resolve(200, {state: "idle"});            // no revision
   await flush();
   assert.match(h.elements.lessonConnection.textContent, /応答を読み取れません/);
+});
+
+test("a Blender restart with the same revision number still refreshes the view", async () => {
+  const h = harness();
+  await h.open();
+  h.elements.lessonToggle.onclick();
+  h.elements.lessonToggle.onclick();
+  h.requests.shift().resolve(200, {...RUNNING, session: "s2", instruction: "別の教材"});
+  await flush();
+  assert.ok(h.elements.lessonBody.children.some(c => c.textContent === "別の教材"));
+  h.press("中断");
+  await flush();
+  assert.equal(h.requests[0].options.headers["If-Match"], '"s2.3"');
+});
+
+test("a file chosen after the view changed is not loaded", async () => {
+  const h = harness();
+  await h.open({state: "ready", revision: 4, session: "s1", title: "A", objectives: [], steps: ["a"],
+                index: 0, done: []});
+  h.elements.lessonFile.onclick();                       // dialog opens on lesson A
+  h.elements.lessonToggle.onclick();
+  h.elements.lessonToggle.onclick();
+  h.requests.shift().resolve(200, {state: "ready", revision: 6, session: "s1", title: "B",
+                                   objectives: [], steps: ["b"], index: 0, done: []});
+  await flush();                                         // another view replaced it with B
+  h.elements.lessonFile.files = [{name: "c.json"}];
+  h.elements.lessonFile.onchange();
+  await flush();
+  assert.equal(h.requests.length, 0, "C must not replace B unseen");
+  assert.match(h.elements.lessonError.textContent, /表示が更新されました/);
+  h.elements.lessonFile.onclick();
+  h.elements.lessonFile.files = [{name: "c.json"}];
+  h.elements.lessonFile.onchange();
+  await flush();
+  assert.equal(h.requests[0].options.headers["If-Match"], '"s1.6"');
 });
