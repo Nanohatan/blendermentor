@@ -8,6 +8,7 @@ import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 import bpy
+from .lesson.navigator import session, refresh
 
 _server = None
 _server_thread = None
@@ -45,7 +46,38 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         self._set_cors_headers()
         self.end_headers()
 
+    def _lesson_response(self, result, code=200):
+        payload = json.dumps(result, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _lesson_action(self):
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 <= size <= 1048576:
+                raise ValueError("教材は1 MiB以内にしてください")
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("JSON形式で送信してください")
+            action = self.path.split("/")[-1]
+            body = self.rfile.read(size)
+            revision = self.headers.get("If-Match")
+            revision = int(revision.strip('"')) if revision else None
+            value = body if action == "load" else None
+            if action == "select":
+                value = json.loads(body)
+            result = session.apply(action, value, revision)
+        except (ValueError, RecursionError) as exc:
+            return self._lesson_response({"error": str(exc)}, 400)
+        bpy.app.timers.register(refresh, first_interval=0.001)
+        self._lesson_response(result)
+
     def do_GET(self):
+        if self.path == "/api/lesson/status":
+            return self._lesson_response(session.status())
         clean_path = self.path.split("?")[0].lstrip("/")
 
         # 1. Web companion single-page app or static asset
@@ -262,6 +294,8 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path.startswith("/api/lesson/"):
+            return self._lesson_action()
         content_len = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_len) if content_len > 0 else b"{}"
 
