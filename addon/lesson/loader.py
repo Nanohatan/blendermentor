@@ -3,6 +3,7 @@ import json
 from dataclasses import fields
 
 from ..ui.highlight_targets import INJECTABLE_CLASS_MAP, REGION_TARGET_MAP, SPACE_CLASS_MAP
+from .checks import CheckError, parse_validation
 from .errors import InvalidLesson
 from .models import Lesson, Step
 
@@ -87,9 +88,10 @@ def load_lesson(raw):
         if "highlight" in step:
             _highlight(step["highlight"], path + ".highlight")
         if "validation" in step:
-            # v1 stores validation unevaluated; its contents are defined in M2.
-            _require(isinstance(step["validation"], dict), path + ".validation")
-            _require(_text(step["validation"].get("type")), path + ".validation.type")
+            try:
+                parse_validation(step["validation"], path + ".validation")
+            except CheckError as exc:
+                _require(False, exc.path)
         if "timestamp" in step:
             ts = step["timestamp"]
             _require(isinstance(ts, dict) and set(ts) == {"start", "end"}

@@ -44,6 +44,18 @@
         }
       ]
     },
+    "validation": {
+      "$comment": "manual は手動完了、scene は checks がすべて合格したとき自動で完了する。check の種類は addon/lesson/checks.py の KINDS と一致させる。",
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["type"],
+         "properties": {"type": {"const": "manual"}}},
+        {"type": "object", "additionalProperties": false, "required": ["type", "checks"],
+         "properties": {"type": {"const": "scene"},
+                        "checks": {"type": "array", "minItems": 1, "maxItems": 20,
+                                   "items": {"$ref": "#/$defs/check"}}}}
+      ]
+    },
+    "check": false,
     "step": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "title", "instruction"],
@@ -55,10 +67,7 @@
         "shortcut": {"$ref": "#/$defs/list"},
         "hints": {"$ref": "#/$defs/list"},
         "highlight": {"$ref": "#/$defs/highlight"},
-        "validation": {
-          "$comment": "v1 では保存するだけで評価しない。type 以外の中身は M2 で定義する。",
-          "type": "object", "required": ["type"], "properties": {"type": {"$ref": "#/$defs/text"}}
-        },
+        "validation": {"$ref": "#/$defs/validation"},
         "timestamp": {
           "type": "object", "required": ["start", "end"], "additionalProperties": false,
           "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "exclusiveMinimum": 0}}

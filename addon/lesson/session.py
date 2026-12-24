@@ -2,13 +2,15 @@
 import secrets
 from threading import RLock
 
+from .checks import is_automatic
 from .errors import InvalidTransition, LessonError, StaleRevision
 from .loader import load_lesson
 
 STATE_NAMES = {"idle": "教材なし", "ready": "開始前", "running": "実行中",
                "paused": "中断中", "completed": "完了"}
 ACTION_NAMES = {"load": "教材の読み込み", "stop": "終了", "start": "開始", "resume": "再開",
-                "pause": "中断", "hint": "ヒント", "complete-step": "完了", "select": "ステップ選択"}
+                "pause": "中断", "hint": "ヒント", "complete-step": "完了", "select": "ステップ選択",
+                "auto-complete": "自動完了"}
 # Action -> states in which it is allowed. Loading is refused while a lesson is
 # running or paused so progress is never discarded implicitly; stop first.
 ALLOWED = {
@@ -20,6 +22,8 @@ ALLOWED = {
     "hint": ("running",),
     "complete-step": ("running",),
     "select": ("running",),
+    # Internal: only the main-thread monitor calls it (never HTTP or the panel).
+    "auto-complete": ("running",),
 }
 
 
@@ -37,24 +41,62 @@ class Session:
         self.state = "ready" if lesson else "idle"
         self.index = 0
         self.done = set()
+        self.auto = set()       # steps completed by a passing scene check, not by hand
         self.hints = {}
+        self.feedback = None    # latest judgement of the current step, see set_feedback
+        self.feedback_seq = getattr(self, "feedback_seq", 0) + 1
 
     def _snapshot(self):
         return (id(self.lesson), self.state, self.index, frozenset(self.done),
-                frozenset(self.hints.items()))
+                frozenset(self.auto), frozenset(self.hints.items()))
 
     def status(self):
         with self.lock:
-            info = dict(state=self.state, revision=self.revision, session=self.generation)
+            info = dict(state=self.state, revision=self.revision, session=self.generation,
+                        feedback_seq=self.feedback_seq)
             if not self.lesson:
                 return info
             step = self.lesson.steps[self.index]
             shown = self.hints.get(self.index, 0)
             return dict(info, title=self.lesson.title, objectives=self.lesson.objectives,
                         steps=[s.title for s in self.lesson.steps], index=self.index,
-                        done=sorted(self.done), instruction=step.instruction,
+                        done=sorted(self.done), auto=sorted(self.auto),
+                        graded=is_automatic(step.validation),
+                        feedback=self.feedback if self._feedback_current() else None,
+                        instruction=step.instruction,
                         explanation=step.explanation, shortcut=step.shortcut,
                         hints=step.hints[:shown], more=shown < len(step.hints))
+
+    def _feedback_current(self):
+        return (self.feedback is not None and self.state == "running"
+                and self.feedback["index"] == self.index)
+
+    def grading_target(self):
+        """(lesson, index, validation) of a step waiting for a scene check, else None."""
+        with self.lock:
+            if self.state != "running" or self.index in self.done:
+                return None
+            step = self.lesson.steps[self.index]
+            if not is_automatic(step.validation):
+                return None
+            return self.lesson, self.index, step.validation
+
+    def set_feedback(self, lesson, index, result):
+        """Record a judgement made for (lesson, index); ignored if the learner moved on.
+
+        Feedback is not part of the revision: it changes as the learner works
+        and must not make their next click stale. feedback_seq tells views
+        to redraw.
+        """
+        with self.lock:
+            if lesson is not self.lesson or index != self.index or self.state != "running":
+                return False
+            feedback = {"index": index, "result": result["result"],
+                        "messages": list(result["messages"])}
+            if feedback != self.feedback:
+                self.feedback = feedback
+                self.feedback_seq += 1
+            return True
 
     def current_step(self):
         """The step being worked on, or None when no lesson is running."""
@@ -116,7 +158,17 @@ class Session:
             self.hints[self.index] = min(count + 1, len(steps[self.index].hints))
             if not self.hints[self.index]:
                 del self.hints[self.index]
-        elif action == "complete-step":
+        elif action in ("complete-step", "auto-complete"):
+            if action == "auto-complete":
+                lesson, index = value
+                # Exactly the step that was judged, once: a stale or repeated
+                # result (learner moved, step already done) completes nothing.
+                if (lesson is not self.lesson or index != self.index or index in self.done
+                        or not is_automatic(steps[index].validation)):
+                    raise InvalidTransition("判定したステップから移動したため自動完了しません")
+                self.auto.add(index)
+            else:
+                self.auto.discard(self.index)
             self.done.add(self.index)
             if len(self.done) == len(steps):
                 self.state = "completed"

@@ -45,6 +45,7 @@ with patch.dict(sys.modules, {package.__name__: package, **FAKE_BLENDER}):
     session_module = importlib.import_module(package.__name__ + ".lesson.session")
     state_module = importlib.import_module(package.__name__ + ".lesson.state")
     errors = importlib.import_module(package.__name__ + ".lesson.errors")
+    checks = importlib.import_module(package.__name__ + ".lesson.checks")
     Session = type(server.session)
 
 
@@ -244,14 +245,18 @@ def schema_valid(instance, schema, root=None):
     Kept in the test so the parity check needs no external dependency.
     """
     root = root or schema
-    if "$ref" in schema:
+    if isinstance(schema, dict) and "$ref" in schema:
         schema = root["$defs"][schema["$ref"].rsplit("/", 1)[1]]
+    if isinstance(schema, bool):
+        return schema
     kind = schema.get("type")
     checks = {
         "object": lambda v: isinstance(v, dict),
         "array": lambda v: isinstance(v, list),
         "string": lambda v: isinstance(v, str),
         "number": lambda v: type(v) in (int, float),
+        "integer": lambda v: type(v) is int or (type(v) is float and v.is_integer()),
+        "boolean": lambda v: isinstance(v, bool),
     }
     if kind and not checks[kind](instance):
         return False
@@ -272,6 +277,8 @@ def schema_valid(instance, schema, root=None):
             return False
         if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
             return False
+        if "maximum" in schema and instance > schema["maximum"]:
+            return False
     if isinstance(instance, dict):
         if any(key not in instance for key in schema.get("required", ())):
             return False
@@ -285,6 +292,8 @@ def schema_valid(instance, schema, root=None):
             return False
         if "items" in schema and not all(schema_valid(v, schema["items"], root) for v in instance):
             return False
+    if "oneOf" in schema and sum(schema_valid(instance, sub, root) for sub in schema["oneOf"]) != 1:
+        return False
     for sub in schema.get("allOf", ()):
         if schema_valid(instance, sub["if"], root) and not schema_valid(instance, sub["then"], root):
             return False
@@ -305,6 +314,10 @@ STEP_CHANGES = [
     {"hints": ["a\u0000b"]}, {"explanation": ""}, {"explanation": "ok"}, {"instruction": None},
     {"code": "pass"}, {"validation": {}}, {"validation": {"type": "x", "extra": 1}},
     {"validation": {"type": " "}}, {"validation": []},
+    {"validation": {"type": "manual"}}, {"validation": {"type": "manual", "checks": []}},
+    {"validation": {"type": "scene"}}, {"validation": {"type": "scene", "checks": []}},
+    {"validation": {"type": "scene", "checks": [{"check": "nope"}]}},
+    {"validation": {"type": "scene", "checks": [{}]}},
     {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
     {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
     {"timestamp": {"start": 0, "end": 1, "x": 2}}, {"timestamp": {"start": 0}},
@@ -918,3 +931,123 @@ class BodyTimeout(LiveServer):
     test_full_lesson_over_the_socket = None
     test_concurrent_changes_with_one_revision_apply_once = None
     test_cross_site_requests_are_refused_on_the_socket = None
+
+
+def fake_kind(name="flag", result=None):
+    """A check kind for framework tests: passes when snapshot[name] is True."""
+    def parse(data, path):
+        checks.require(set(data) <= {"check", "message"}, path)
+
+    def evaluate(data, snapshot):
+        if snapshot.get(name) is None:
+            return checks.outcome(checks.UNKNOWN, [f"{name} unknown"])
+        if snapshot[name]:
+            return checks.outcome(checks.PASS)
+        return checks.failure(data, f"{name} is off")
+
+    return {name: (frozenset(), parse, evaluate)}
+
+
+def graded_sample(validation=None):
+    data = json.loads(SAMPLE)
+    for step in data["steps"][:2]:
+        step["validation"] = validation or {"type": "scene", "checks": [{"check": "flag"}]}
+    data["steps"][2]["validation"] = {"type": "manual"}
+    return json.dumps(data, ensure_ascii=False)
+
+
+class GradingInterface(unittest.TestCase):
+    """M2-01: validation format, tri-state results, auto vs manual completion."""
+
+    def setUp(self):
+        kinds = patch.dict(checks.KINDS, fake_kind())
+        kinds.start()
+        self.addCleanup(kinds.stop)
+        self.s = Session()
+        self.s.apply("load", graded_sample())
+        self.s.apply("start")
+
+    def test_unknown_kinds_and_keys_are_rejected(self):
+        for validation in ({"type": "scene", "checks": [{"check": "flag", "code": "x"}]},
+                           {"type": "scene", "checks": [{"check": "exec"}]},
+                           {"type": "scene", "checks": [{"check": "flag", "message": ""}]},
+                           {"type": "scene", "checks": [{"check": "flag"}] * 21},
+                           {"type": "python", "source": "import os"}):
+            with self.subTest(validation=repr(validation)[:60]):
+                with self.assertRaises(errors.InvalidLesson) as error:
+                    Session().apply("load", graded_sample(validation))
+                self.assertIn("validation", str(error.exception))
+
+    def test_results_are_tri_state(self):
+        scene = {"type": "scene", "checks": [{"check": "flag"}, {"check": "flag", "message": "旗を立てて"}]}
+        self.assertEqual("pass", checks.evaluate(scene, {"flag": True})["result"])
+        self.assertEqual({"result": "fail", "messages": ["flag is off", "旗を立てて"]},
+                         checks.evaluate(scene, {"flag": False}))
+        self.assertEqual("unknown", checks.evaluate(scene, {})["result"])
+        self.assertEqual("unknown", checks.evaluate(scene, None)["result"])
+        self.assertEqual("unknown", checks.evaluate(scene, {"flag": True, "busy": True})["result"])
+
+    def test_fail_wins_over_unknown(self):
+        kinds = patch.dict(checks.KINDS, fake_kind("other"))
+        kinds.start()
+        self.addCleanup(kinds.stop)
+        scene = {"type": "scene", "checks": [{"check": "flag"}, {"check": "other"}]}
+        self.assertEqual("fail", checks.evaluate(scene, {"flag": False})["result"])
+        self.assertEqual("unknown", checks.evaluate(scene, {"flag": True})["result"])
+
+    def test_grading_target_only_for_open_automatic_steps(self):
+        lesson, index, validation = self.s.grading_target()
+        self.assertEqual((0, "scene"), (index, validation["type"]))
+        self.s.apply("pause")
+        self.assertIsNone(self.s.grading_target())
+        self.s.apply("resume")
+        self.s.apply("select", 2)            # manual step
+        self.assertIsNone(self.s.grading_target())
+        self.s.apply("select", 0)
+        self.s.apply("auto-complete", (lesson, 0))
+        self.s.apply("select", 0)            # back to a completed step
+        self.assertIsNone(self.s.grading_target())
+
+    def test_auto_complete_happens_once_for_the_judged_step(self):
+        lesson, index, _ = self.s.grading_target()
+        status = self.s.apply("auto-complete", (lesson, index))
+        self.assertEqual(([0], [0], 1), (status["done"], status["auto"], status["index"]))
+        for value in ((lesson, 0), (lesson, 2), (object(), 1)):
+            with self.subTest(value=value[1]), self.assertRaises(errors.InvalidTransition):
+                self.s.apply("auto-complete", value)
+        self.s.apply("select", 2)
+        with self.assertRaises(errors.InvalidTransition):  # manual steps never auto-complete
+            self.s.apply("auto-complete", (lesson, 2))
+        self.assertEqual([0], self.s.status()["done"])
+
+    def test_manual_completion_is_recorded_as_manual(self):
+        lesson = self.s.grading_target()[0]
+        self.s.apply("complete-step")
+        status = self.s.status()
+        self.assertEqual(([0], []), (status["done"], status["auto"]))
+        self.s.apply("auto-complete", (lesson, 1))
+        self.assertEqual([1], self.s.status()["auto"])
+        self.s.apply("select", 1)
+        self.s.apply("complete-step")         # completing again by hand overrides "auto"
+        self.assertEqual([], self.s.status()["auto"])
+
+    def test_feedback_is_kept_out_of_the_revision(self):
+        lesson, index, _ = self.s.grading_target()
+        rev, seq = self.s.revision, self.s.feedback_seq
+        result = {"result": "fail", "messages": ["まだです"]}
+        self.assertTrue(self.s.set_feedback(lesson, index, result))
+        self.assertTrue(self.s.set_feedback(lesson, index, result))
+        status = self.s.status()
+        self.assertEqual((rev, seq + 1), (status["revision"], status["feedback_seq"]))
+        self.assertEqual("fail", status["feedback"]["result"])
+        self.assertTrue(status["graded"])
+        self.s.apply("select", 1)
+        self.assertIsNone(self.s.status()["feedback"])
+        self.assertFalse(self.s.set_feedback(lesson, 0, result))      # learner moved on
+        self.assertFalse(self.s.set_feedback(object(), 1, result))     # another lesson
+
+    def test_auto_complete_is_not_reachable_from_outside(self):
+        with patch.object(server, "session", self.s):
+            code, _, data = http("POST", "/api/lesson/auto-complete", b"0", If_Match=f'"{revision()}"')
+        self.assertEqual((404, "unknown_action"), (code, data["code"]))
+        self.assertNotIn("auto-complete", navigator.OPERATOR_ACTIONS)
