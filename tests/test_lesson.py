@@ -2194,3 +2194,23 @@ class PanelVideo(unittest.TestCase):
         with patch.object(navigator, "session", s):
             navigator.draw_lesson(layout, 400)
         self.assertIn("動画 0:03〜0:09（ブラウザのレッスン画面で再生できます）", layout.sink["labels"])
+
+
+class VisitCounter(unittest.TestCase):
+    """Codex M3 review: views restart per-step media when the learner arrives afresh."""
+
+    def test_visit_changes_on_arrival_only(self):
+        s = Session()
+        s.apply("load", video_lesson(s0={"start": 1, "end": 2}))
+        s.apply("start")
+        first = s.status()["visit"]
+        s.apply("hint")
+        self.assertEqual(first, s.status()["visit"])           # a hint is not a new visit
+        s.apply("select", 1)
+        s.apply("select", 0)
+        self.assertEqual(first + 2, s.status()["visit"])        # A -> B -> A
+        s.apply("pause")
+        s.apply("resume")
+        self.assertEqual(first + 4, s.status()["visit"])
+        s.apply("select", 0)                                    # no change
+        self.assertEqual(first + 4, s.status()["visit"])

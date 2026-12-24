@@ -35,6 +35,10 @@ class Session:
         self.generation = secrets.token_hex(4)
         self.revision = 0
         self.judgement = 0
+        # visit: bumped whenever the learner arrives at a step afresh (another
+        # step, lesson or state), not by hints or judgements. Views restart
+        # per-step media on it, even if intermediate states were never seen.
+        self.visit = 0
         self._reset(None)
 
     def _reset(self, lesson):
@@ -54,7 +58,7 @@ class Session:
     def status(self):
         with self.lock:
             info = dict(state=self.state, revision=self.revision, session=self.generation,
-                        feedback_seq=self.feedback_seq)
+                        feedback_seq=self.feedback_seq, visit=self.visit)
             if not self.lesson:
                 return info
             step = self.lesson.steps[self.index]
@@ -154,6 +158,7 @@ class Session:
         with self.lock:
             self._check(action, revision, generation)
             before = self._snapshot()
+            place = (id(self.lesson), self.state, self.index)
             if action == "load":
                 self._reset(lesson)
             elif action == "stop":
@@ -170,6 +175,8 @@ class Session:
             # open views are not made stale for no reason.
             if self._snapshot() != before:
                 self.revision += 1
+            if (id(self.lesson), self.state, self.index) != place:
+                self.visit += 1
             return self.status()
 
     def _navigate(self, action, value):

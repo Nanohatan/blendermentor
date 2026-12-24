@@ -69,11 +69,14 @@
       connection.textContent = "";
       if (shown !== tagOf(data)) {
         render(data);
-      } else if (shownFeedback !== data.feedback_seq) {
-        // Only the judgement changed: refresh the check in place so focus,
-        // an open step list and the buttons stay as they are.
-        shownFeedback = data.feedback_seq;
-        if (checkBox) fillCheck(checkBox, data);
+      } else {
+        if (shownFeedback !== data.feedback_seq) {
+          // Only the judgement changed: refresh the check in place so focus,
+          // an open step list and the buttons stay as they are.
+          shownFeedback = data.feedback_seq;
+          if (checkBox) fillCheck(checkBox, data);
+        }
+        renderVideo(data);  // rebuilds the video area after the view was hidden
       }
     } catch (e) {
       if (ticket === sequence) connection.textContent = e.message;
@@ -186,7 +189,7 @@
     const id = data.state === "running" && typeof data.video_id === "string"
       && VIDEO_ID.test(data.video_id) ? data.video_id : null;
     const seg = id && segmentOf(data);
-    const key = id ? [data.session, id, data.index, seg].join("|") : "";
+    const key = id ? [data.session, data.visit, id, data.index, seg].join("|") : "";
     if (key === videoKey) return;
     videoKey = key;
     video.replaceChildren();
@@ -336,8 +339,16 @@
     }
     act("load", selected);
   };
+  function stopVideo() {
+    videoKey = "";
+    video.replaceChildren();
+  }
+
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
+    // Hidden, the view is not polled and cannot follow the lesson: stop the
+    // segment now rather than let it play for a step the learner has left.
+    if (panel.hidden) stopVideo();
     toggle.textContent = panel.hidden ? "レッスン" : "チャットへ";
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) poll();

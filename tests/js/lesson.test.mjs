@@ -39,6 +39,7 @@ function harness({voices = [], selectedVoice = null, online = true} = {}) {
   const requests = [];
   const timers = [];
   const spoken = [];
+  const intervals = [];
   const context = {
     document: {
       querySelector: sel => elements[sel.slice(1)],
@@ -48,7 +49,7 @@ function harness({voices = [], selectedVoice = null, online = true} = {}) {
     AbortController,
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
-    setInterval: () => 0,
+    setInterval: fn => { intervals.push(fn); return intervals.length; },
     selectedVoice,
     navigator: {onLine: online},
     ttsRate: 1.2,
@@ -78,7 +79,8 @@ function harness({voices = [], selectedVoice = null, online = true} = {}) {
   };
   const buttons = () => elements.lessonBody.children.filter(c => c.tag === "button");
   const press = label => buttons().find(b => b.textContent === label).onclick();
-  return {elements, requests, timers, spoken, open, buttons, press};
+  const pollNow = () => intervals.forEach(fn => fn());
+  return {elements, requests, timers, spoken, open, buttons, press, pollNow};
 }
 
 test("a double click sends one change, with If-Match", async () => {
@@ -364,7 +366,7 @@ test("a new judgement refreshes only the check, keeping the controls", async () 
 });
 
 // M3: the video segment of the current step.
-const WITH_VIDEO = {...GRADED, video_id: "M3testVideo", segment: [12.4, 34.2]};
+const WITH_VIDEO = {...GRADED, video_id: "M3testVideo", segment: [12.4, 34.2], visit: 1};
 const videoParts = h => h.elements.lessonVideo.children;
 const frameOf = h => videoParts(h).find(c => c.tag === "iframe");
 const videoButton = h => videoParts(h).find(c => c.tag === "button");
@@ -399,17 +401,17 @@ test("moving to another step stops the previous segment; a redraw of the same st
   await h.open(WITH_VIDEO);
   videoButton(h).onclick();
   const playing = frameOf(h);
-  reopen(h);
+  h.pollNow();
   h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 4, hints: ["ヒント1"]});   // same step
   await flush();
   assert.equal(frameOf(h), playing);
-  reopen(h);
-  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 5, index: 1, segment: [40, 50]});
+  h.pollNow();
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 5, index: 1, segment: [40, 50], visit: 2});
   await flush();
   assert.equal(frameOf(h), undefined, "the old player is gone");
   assert.equal(videoParts(h)[0].textContent, "動画の該当場面 0:40〜0:50");
-  reopen(h);
-  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 6, index: 1, segment: [40, 50], state: "paused"});
+  h.pollNow();
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 6, index: 1, segment: [40, 50], state: "paused", visit: 3});
   await flush();
   assert.equal(videoParts(h).length, 0);
 });
@@ -453,4 +455,30 @@ test("the end of the video is not a pass condition", async () => {
   await flush();
   assert.equal(h.requests.length, before);
   assert.ok(!SOURCE.includes("onStateChange") && !SOURCE.includes("postMessage"));
+});
+
+test("switching to the chat stops the segment; coming back shows the current step", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  h.elements.lessonToggle.onclick();                 // to the chat
+  assert.equal(videoParts(h).length, 0, "no player keeps running behind the chat");
+  h.elements.lessonToggle.onclick();                 // back: same revision, nothing else changed
+  h.requests.shift().resolve(200, WITH_VIDEO);
+  await flush();
+  assert.equal(videoParts(h)[0].textContent, "動画の該当場面 0:12〜0:35");
+  assert.equal(frameOf(h), undefined);
+});
+
+test("a round trip missed between polls still restarts the player", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  const playing = frameOf(h);
+  h.pollNow();
+  // Blender went to another step and back (or paused and resumed) between two polls.
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 9, visit: 3});
+  await flush();
+  assert.notEqual(frameOf(h), playing);
+  assert.equal(frameOf(h), undefined);
 });
