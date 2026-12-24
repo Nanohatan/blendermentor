@@ -66,14 +66,24 @@ def is_reading(value):
 
 
 def within(actual, wanted, limit, gap=None):
-    """|actual - wanted| <= limit, forgiving float rounding at the boundary
-    (1.01 vs 1 with tolerance 0.01 is a pass)."""
+    """|actual - wanted| <= limit, forgiving only the rounding of the
+    subtraction itself (1.01 vs 1 with tolerance 0.01 is a pass), a few ULPs
+    of the operands, never a share of the tolerance."""
     gap = abs(actual - wanted) if gap is None else gap
-    return gap <= limit + 1e-9 * max(1.0, abs(actual), abs(wanted))
+    return gap <= limit + 4 * math.ulp(max(abs(actual), abs(wanted), limit))
 
 
 def is_count(value):
+    """A non-negative whole number; 8.0 and 8e0 count too, as in JSON Schema's "integer"."""
+    if type(value) is float:
+        return value.is_integer() and 0 <= value <= 1_000_000
     return type(value) is int and 0 <= value <= 1_000_000
+
+
+def count_of(data, key, path):
+    """Validate a count field and store it as int (so messages read 8, not 8.0)."""
+    require(is_count(data.get(key)), f"{path}.{key}")
+    data[key] = int(data[key])
 
 
 def parse_validation(data, path="validation"):
@@ -195,8 +205,10 @@ def parse_match(data, path, location=True):
         extra(data, path)
 
 
-def fmt(value):
-    text = f"{value:.3f}".rstrip("0").rstrip(".")
+def fmt(value, limit=DEFAULT_TOLERANCE):
+    """Number for messages, with enough decimals to show differences of ``limit``."""
+    digits = 3 if limit >= 0.001 else min(12, math.ceil(-math.log10(limit)) + 1)
+    text = f"{value:.{digits}f}".rstrip("0").rstrip(".")
     return "0" if text in ("-0", "") else text
 
 
@@ -224,8 +236,8 @@ def differences(obj, match):
         for axis, actual, wanted in zip(AXES, obj[key], match[key]):
             gap = angle_gap(actual, wanted) if rotation else None
             if not within(actual, wanted, limit, gap):
-                diffs.append(f"{label} {axis} が {fmt(actual)}{unit}"
-                             f"（目標: {fmt(wanted)}{unit} ±{fmt(limit)}{unit}）")
+                diffs.append(f"{label} {axis} が {fmt(actual, limit)}{unit}"
+                             f"（目標: {fmt(wanted, limit)}{unit} ±{fmt(limit, limit)}{unit}）")
     for extra in MATCH_TESTS:
         more, missing = extra(obj, match)
         diffs.extend(more)
@@ -245,7 +257,7 @@ def matching(objects, match):
 
 def _parse_objects(data, path):
     parse_match(data.get("match"), path + ".match")
-    require(is_count(data.get("count")), path + ".count")
+    count_of(data, "count", path)
 
 
 
@@ -283,15 +295,18 @@ def assign(locations, objects, tol):
     Maximum bipartite matching by augmenting paths (Kuhn): polynomial even
     with 20 overlapping spots, and when objects are too few only the spots
     a maximum matching leaves free are reported, not the correctly placed ones.
-    Objects must have valid locations (checked by the caller).
+    An object whose location cannot be read may stand anywhere.
     """
-    near = [[j for j, obj in enumerate(objects)
-             if all(within(a, b, tol) for a, b in zip(obj["location"], point))]
-            for point in locations]
+    def near(obj, point):
+        location = obj.get("location")
+        return not is_reading(location) or all(
+            within(a, b, tol) for a, b in zip(location, point))
+
+    candidates = [[j for j, obj in enumerate(objects) if near(obj, point)] for point in locations]
     owner = {}  # object index -> spot index
 
     def augment(i, seen):
-        for j in near[i]:
+        for j in candidates[i]:
             if j not in seen:
                 seen.add(j)
                 if j not in owner or augment(owner[j], seen):
@@ -308,23 +323,32 @@ def objects_at_check(data, snapshot):
 
     With "exact" (default) no further matching objects may exist, so a
     fifth leg or a leg left at the origin is a failure.
+
+    Objects that cannot be judged now (Edit Mode, unreadable values) are
+    counted both ways: FAIL when even the most favourable reading fails,
+    PASS when even the least favourable passes, UNKNOWN otherwise.
     """
     match = data["match"]
-    found, unknown = matching(snapshot["objects"], match)
-    if unknown or not all(is_reading(o.get("location")) for o in found):
-        return outcome(UNKNOWN, [UNKNOWN_SHAPE if unknown else "位置を読み取れませんでした"])
     locations = data["locations"]
+    exact = data.get("exact", True)
+    tol = match.get("tolerance", DEFAULT_TOLERANCE)
+    found, unsure = matching(snapshot["objects"], match)
+    placed = [o for o in found if is_reading(o.get("location"))]
     messages = []
-    if data.get("exact", True) and len(found) != len(locations):
+    if exact and not len(found) <= len(locations) <= len(found) + len(unsure):
         messages.append(f"条件に合うオブジェクトが{len(found)}個です（必要: {len(locations)}個）")
         messages.extend(explain_miss(snapshot["objects"], match, len(found) < len(locations)))
-    missing = assign(locations, found, match.get("tolerance", DEFAULT_TOLERANCE))
+    missing = assign(locations, found + unsure, tol)   # most favourable placement
     if missing:
-        spots = "、".join("(" + ", ".join(fmt(v) for v in p) + ")" for p in missing[:4])
+        spots = "、".join("(" + ", ".join(fmt(v, tol) for v in p) + ")" for p in missing[:4])
         messages.append(f"次の位置に置かれていません: {spots}")
-    if not messages:
+    if messages:
+        return failure(data, messages[0], *messages[1:])
+    certain = not assign(locations, placed, tol) and (
+        not exact or (not unsure and len(found) == len(locations)))
+    if certain:
         return outcome(PASS)
-    return failure(data, messages[0], *messages[1:])
+    return outcome(UNKNOWN, [UNKNOWN_SHAPE])
 
 
 objects_at_check.parser = _parse_objects_at
@@ -365,7 +389,7 @@ kind("mode", {"mode"})(mode_check)
 def _parse_selection(data, path):
     require(bool({"count", "match", "active"} & set(data)), path)
     if "count" in data:
-        require(is_count(data["count"]), path + ".count")
+        count_of(data, "count", path)
     for key in ("match", "active"):
         if key in data:
             parse_match(data[key], f"{path}.{key}")
@@ -416,7 +440,7 @@ MATCH_KEYS.update(COUNT_LABELS)
 def _parse_mesh_counts(data, path):
     for key in COUNT_LABELS:
         if key in data:
-            require(is_count(data[key]), f"{path}.{key}")
+            count_of(data, key, path)
     if COUNT_LABELS.keys() & data.keys() and "type" in data:
         require(data["type"] == "MESH", path + ".type")
 
@@ -428,10 +452,13 @@ def _compare_mesh_counts(obj, match):
     if obj["type"] != "MESH":
         return ["メッシュではありません"], False
     mesh = obj.get("mesh")
-    if mesh is None:
-        return [], True
-    return [f"{COUNT_LABELS[key]}が {mesh[key]}（目標: {match[key]}）"
-            for key in wanted if mesh[key] != match[key]], False
+    readings = {key: mesh.get(key) if isinstance(mesh, dict) else None for key in wanted}
+    readable = {k: v for k, v in readings.items() if type(v) is int and v >= 0}
+    # Edit Mode or an unreadable count cannot be judged and is never a match;
+    # a readable count that differs is still a certain difference.
+    return ([f"{COUNT_LABELS[key]}が {value}（目標: {match[key]}）"
+             for key, value in readable.items() if value != match[key]],
+            len(readable) < len(wanted))
 
 
 MATCH_PARSERS.append(_parse_mesh_counts)

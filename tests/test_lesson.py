@@ -1400,3 +1400,58 @@ class CodexM2TransformReview(unittest.TestCase):
             validation = {"type": "scene", "checks": [{"check": "objects", "match": match, "count": 1}]}
             with self.subTest(key=key), self.assertRaises(errors.InvalidLesson):
                 Session().apply("load", graded_sample(validation))
+
+
+class CodexM2TransformReReview(unittest.TestCase):
+    """Codex re-review of M2-02..04 (b1ff818)."""
+
+    def test_rounding_allowance_is_not_a_share_of_the_coordinates(self):
+        far = {"check": "objects", "match": {"location": [1000000, 0, 0], "tolerance": 0.00001}, "count": 1}
+        self.assertEqual("fail", judge(far, snapshot=scene(obj(location=(999999.9995, 0, 0))))["result"])
+        tiny = {"check": "objects", "match": {"location": [0, 0, 0], "tolerance": 1e-12}, "count": 1}
+        self.assertEqual("fail", judge(tiny, snapshot=scene(obj(location=(5e-10, 0, 0))))["result"])
+        spin = {"check": "objects", "match": {"rotation": [0, 0, 0], "angle_tolerance": 0.001}, "count": 1}
+        self.assertEqual("fail", judge(spin, snapshot=scene(obj(rotation=(0, 0, 720.01))))["result"])
+        self.assertEqual("pass", judge(spin, snapshot=scene(obj(rotation=(0, 0, 720.001))))["result"])
+
+    def test_unreadable_mesh_counts_are_unknown(self):
+        none = {"check": "objects", "match": {"type": "MESH", "faces": 6}, "count": 0}
+        for mesh in ({"vertices": 8, "faces": None}, {"vertices": 8, "faces": float("nan")},
+                     {"vertices": 8, "faces": True}, {"vertices": 8}, {"faces": -1}, [], "x"):
+            with self.subTest(mesh=mesh):
+                self.assertEqual("unknown", judge(none, snapshot=scene(obj(mesh=mesh)))["result"])
+        # A certain mismatch on a readable key still fails.
+        both = {"check": "objects", "match": {"type": "MESH", "vertices": 8, "faces": 6}, "count": 1}
+        self.assertEqual("fail", judge(both, snapshot=scene(obj(mesh={"vertices": 9, "faces": None})))["result"])
+
+    def test_objects_at_does_not_hide_certain_results(self):
+        at = {"check": "objects_at", "match": {"type": "MESH", "faces": 6}, "locations": [[0, 0, 0]]}
+        cubes = [obj(f"C{i}", mesh={"vertices": 8, "faces": 6}) for i in range(2)]
+        editing = obj("E", mesh=None)
+        self.assertEqual("fail", judge(at, snapshot=scene(*cubes, editing))["result"])     # already too many
+        loose = dict(at, exact=False)
+        self.assertEqual("pass", judge(loose, snapshot=scene(cubes[0], editing))["result"])
+        self.assertEqual("unknown", judge(at, snapshot=scene(cubes[0], editing))["result"])
+        far = obj("F", location=(5, 0, 0), mesh=None)          # cannot reach the spot even if it matched
+        self.assertEqual("fail", judge(at, snapshot=scene(far))["result"])
+        self.assertEqual("unknown", judge(at, snapshot=scene(obj("E", mesh=None)))["result"])
+
+    def test_whole_floats_are_counts(self):
+        for value in (1.0, 1e0):
+            for check in ({"check": "objects", "match": {"type": "MESH", "faces": value * 6}, "count": value},
+                          {"check": "selection", "count": value}):
+                validation = {"type": "scene", "checks": [check]}
+                with self.subTest(check=check):
+                    lesson = Session().apply("load", graded_sample(validation))
+                    self.assertEqual("ready", lesson["state"])
+        with self.assertRaises(errors.InvalidLesson):
+            Session().apply("load", graded_sample(
+                {"type": "scene", "checks": [{"check": "selection", "count": 1.5}]}))
+        check = {"check": "objects", "match": {"type": "MESH"}, "count": 2.0}
+        self.assertIn("必要: 2個", judge(check, snapshot=scene(obj()))["messages"][0])
+
+    def test_small_tolerances_are_readable(self):
+        check = {"check": "selection", "match": {"location": [1, 0, 0], "tolerance": 0.0001}}
+        message = judge(check, snapshot=scene(obj(selected=True, location=(1.0004, 0, 0))))["messages"][1]
+        self.assertIn("1.0004", message)
+        self.assertIn("±0.0001", message)
