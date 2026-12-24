@@ -294,8 +294,15 @@ def schema_valid(instance, schema, root=None):
             return False
     if "oneOf" in schema and sum(schema_valid(instance, sub, root) for sub in schema["oneOf"]) != 1:
         return False
+    if "anyOf" in schema and not any(schema_valid(instance, sub, root) for sub in schema["anyOf"]):
+        return False
+    if "not" in schema and schema_valid(instance, schema["not"], root):
+        return False
     for sub in schema.get("allOf", ()):
-        if schema_valid(instance, sub["if"], root) and not schema_valid(instance, sub["then"], root):
+        if "if" in sub:
+            if schema_valid(instance, sub["if"], root) and not schema_valid(instance, sub["then"], root):
+                return False
+        elif not schema_valid(instance, sub, root):
             return False
     return True
 
@@ -318,6 +325,28 @@ STEP_CHANGES = [
     {"validation": {"type": "scene"}}, {"validation": {"type": "scene", "checks": []}},
     {"validation": {"type": "scene", "checks": [{"check": "nope"}]}},
     {"validation": {"type": "scene", "checks": [{}]}},
+    *({"validation": {"type": "scene", "checks": [check]}} for check in (
+        {"check": "objects", "match": {"type": "MESH"}, "count": 1},
+        {"check": "objects", "match": {"type": "MESH"}, "count": -1},
+        {"check": "objects", "match": {"type": "MESH"}, "count": True},
+        {"check": "objects", "match": {"type": "BOGUS"}, "count": 1},
+        {"check": "objects", "match": {"tolerance": 0.1}, "count": 1},
+        {"check": "objects", "match": {}, "count": 1},
+        {"check": "objects", "match": {"location": [0, 0]}, "count": 1},
+        {"check": "objects", "match": {"location": [0, 0, "1"]}, "count": 1},
+        {"check": "objects", "match": {"location": [0, 0, 2e6]}, "count": 1},
+        {"check": "objects", "match": {"dimensions": [2, 2, 0.1], "tolerance": 0}, "count": 1},
+        {"check": "objects", "match": {"rotation": [0, 0, 90], "angle_tolerance": 5}, "count": 1},
+        {"check": "objects", "match": {"scale": [1, 1, 1], "name": "Cube"}, "count": 1},
+        {"check": "objects", "match": {"type": "MESH"}},
+        {"check": "objects", "match": {"type": "MESH"}, "count": 1, "message": "天板を1枚に"},
+        {"check": "objects_at", "match": {"dimensions": [0.1, 0.1, 1]}, "locations": [[1, 1, 0]]},
+        {"check": "objects_at", "match": {"dimensions": [0.1, 0.1, 1]}, "locations": []},
+        {"check": "objects_at", "match": {"location": [0, 0, 0]}, "locations": [[1, 1, 0]]},
+        {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]], "exact": False},
+        {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]], "exact": 1},
+        {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]] * 21},
+    )),
     {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
     {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
     {"timestamp": {"start": 0, "end": 1, "x": 2}}, {"timestamp": {"start": 0}},
@@ -1120,3 +1149,94 @@ class GradingInterface(unittest.TestCase):
             code, _, data = http("POST", "/api/lesson/auto-complete", b"0", If_Match=f'"{revision()}"')
         self.assertEqual((404, "unknown_action"), (code, data["code"]))
         self.assertNotIn("auto-complete", navigator.OPERATOR_ACTIONS)
+
+
+def obj(name="Cube", type="MESH", location=(0, 0, 0), rotation=(0, 0, 0), scale=(1, 1, 1),
+        dimensions=(2, 2, 2), selected=False, **extra):
+    return dict(name=name, type=type, location=list(location), rotation=list(rotation),
+                scale=list(scale), dimensions=list(dimensions), selected=selected, **extra)
+
+
+def scene(*objects, mode="OBJECT", **extra):
+    return {"mode": mode, "objects": list(objects), **extra}
+
+
+def judge(*check_list, snapshot):
+    validation = {"type": "scene", "checks": list(check_list)}
+    checks.parse_validation(validation)
+    return checks.evaluate(validation, snapshot)
+
+
+CORNERS = [[0.85, 0.85, 0.5], [-0.85, 0.85, 0.5], [-0.85, -0.85, 0.5], [0.85, -0.85, 0.5]]
+LEG = {"type": "MESH", "dimensions": [0.1, 0.1, 1]}
+
+
+def legs(points):
+    return [obj(f"Leg{i}", location=p, dimensions=(0.1, 0.1, 1)) for i, p in enumerate(points)]
+
+
+class TransformChecks(unittest.TestCase):
+    """M2-02: location, rotation, scale and dimensions within tolerances."""
+
+    def test_tolerance_boundaries(self):
+        check = {"check": "objects", "match": {"location": [0, 0, 1.05]}, "count": 1}
+        self.assertEqual("pass", judge(check, snapshot=scene(obj(location=(0, 0, 1.0595))))["result"])
+        self.assertEqual("fail", judge(check, snapshot=scene(obj(location=(0, 0, 1.0605))))["result"])
+        loose = {"check": "objects", "match": {"location": [0, 0, 1.05], "tolerance": 0.1}, "count": 1}
+        self.assertEqual("pass", judge(loose, snapshot=scene(obj(location=(0, 0, 1.12))))["result"])
+
+    def test_rotation_wraps_around(self):
+        check = {"check": "objects", "match": {"rotation": [0, 0, 0]}, "count": 1}
+        for angle, result in ((359.5, "pass"), (-0.5, "pass"), (360.8, "pass"), (10, "fail"),
+                              (180, "fail")):
+            with self.subTest(angle=angle):
+                got = judge(check, snapshot=scene(obj(rotation=(0, 0, angle))))
+                self.assertEqual(result, got["result"])
+
+    def test_scale_dimensions_and_type(self):
+        top = {"type": "MESH", "dimensions": [2, 2, 0.1], "scale": [1, 1, 1]}
+        check = {"check": "objects", "match": top, "count": 1}
+        self.assertEqual("pass", judge(check, snapshot=scene(obj(dimensions=(2, 2, 0.1))))["result"])
+        unapplied = scene(obj(dimensions=(2, 2, 0.1), scale=(1, 1, 0.05)))
+        self.assertEqual("fail", judge(check, snapshot=unapplied)["result"])
+        empty = scene(obj(type="EMPTY", dimensions=(2, 2, 0.1)))
+        self.assertEqual("fail", judge(check, snapshot=empty)["result"])
+
+    def test_count_is_exact(self):
+        check = {"check": "objects", "match": {"dimensions": [2, 2, 2]}, "count": 1}
+        result = judge(check, snapshot=scene(obj(), obj("Cube.001")))
+        self.assertEqual("fail", result["result"])
+        self.assertIn("2個", result["messages"][0])
+        self.assertEqual("fail", judge(check, snapshot=scene())["result"])
+
+    def test_four_legs_pass_and_three_legs_do_not(self):
+        check = {"check": "objects_at", "match": LEG, "locations": CORNERS}
+        self.assertEqual("pass", judge(check, snapshot=scene(*legs(CORNERS)))["result"])
+        result = judge(check, snapshot=scene(*legs(CORNERS[:3])))
+        self.assertEqual("fail", result["result"])
+        self.assertIn("3個", result["messages"][0])
+        self.assertTrue(any("(0.85, -0.85, 0.5)" in m for m in result["messages"]))
+
+    def test_extra_or_misplaced_legs(self):
+        check = {"check": "objects_at", "match": LEG, "locations": CORNERS}
+        five = scene(*legs(CORNERS + [[0, 0, 0.5]]))
+        self.assertEqual("fail", judge(check, snapshot=five)["result"])
+        loose = dict(check, exact=False)
+        self.assertEqual("pass", judge(loose, snapshot=five)["result"])
+        stacked = scene(*legs(CORNERS[:3] + [CORNERS[0]]))   # two legs in one corner
+        self.assertEqual("fail", judge(check, snapshot=stacked)["result"])
+
+    def test_assignment_is_not_greedy(self):
+        # Both objects fit the first spot, only one fits the second: a greedy
+        # pairing would give the first spot away and fail.
+        spots = [[0, 0, 0], [0.4, 0, 0]]
+        match = {"type": "MESH", "tolerance": 0.25}
+        pieces = [obj("A", location=(0.2, 0, 0)), obj("B", location=(0, 0, 0))]
+        check = {"check": "objects_at", "match": match, "locations": spots}
+        self.assertEqual("pass", judge(check, snapshot=scene(*pieces))["result"])
+
+    def test_lesson_message_replaces_the_generic_header(self):
+        check = {"check": "objects_at", "match": LEG, "locations": CORNERS,
+                 "message": "脚を4本、四隅に置いてください"}
+        result = judge(check, snapshot=scene(*legs(CORNERS[:3])))
+        self.assertEqual("脚を4本、四隅に置いてください", result["messages"][0])

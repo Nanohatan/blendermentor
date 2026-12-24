@@ -131,3 +131,186 @@ def evaluate(validation, snapshot):
         if r["result"] == worst:
             messages.extend(m for m in r["messages"] if isinstance(m, str) and m not in messages)
     return outcome(worst, messages or ["判定できませんでした"])
+
+
+# ---------------------------------------------------------------------------
+# M2-02 Transform: objects matched by type, location, rotation, scale and
+# dimensions, each within a tolerance.
+#
+# Snapshot objects (built by scene.py) look like:
+#   {"name": str, "type": "MESH", "selected": bool,
+#    "location": [x, y, z], "rotation": [deg, deg, deg],   # world space, XYZ Euler
+#    "scale": [x, y, z], "dimensions": [x, y, z]}
+# Hidden objects are not part of the snapshot.
+# ---------------------------------------------------------------------------
+
+DEFAULT_TOLERANCE = 0.01       # Blender units for location, dimensions and scale
+DEFAULT_ANGLE_TOLERANCE = 1.0  # degrees
+MAX_LOCATIONS = 20
+OBJECT_TYPES = ("MESH", "CURVE", "SURFACE", "META", "FONT", "EMPTY", "LIGHT", "CAMERA",
+                "ARMATURE", "LATTICE", "GREASEPENCIL", "GPENCIL", "CURVES", "POINTCLOUD",
+                "VOLUME", "SPEAKER", "LIGHT_PROBE")
+VECTOR_LABELS = {"location": "位置", "rotation": "回転", "scale": "スケール", "dimensions": "寸法"}
+AXES = "XYZ"
+# Matcher keys; other units add their own (see MATCH_PARSERS / MATCH_TESTS).
+MATCH_KEYS = {"type", "tolerance", "angle_tolerance", *VECTOR_LABELS}
+MATCH_PARSERS = []   # extra per-key validation: f(data, path)
+MATCH_TESTS = []     # extra comparisons: f(obj, match) -> (differences, unknown)
+
+
+def is_vector(value):
+    return isinstance(value, list) and len(value) == 3 and all(map(is_number, value))
+
+
+def parse_match(data, path, location=True):
+    keys = MATCH_KEYS - (set() if location else {"location"})
+    require(isinstance(data, dict) and set(data) <= keys, path)
+    # A matcher must constrain something besides its tolerances.
+    require(bool(set(data) - {"tolerance", "angle_tolerance"}), path)
+    if "type" in data:
+        require(data["type"] in OBJECT_TYPES, path + ".type")
+    for key in VECTOR_LABELS:
+        if key in data:
+            require(is_vector(data[key]), f"{path}.{key}")
+    for key in ("tolerance", "angle_tolerance"):
+        if key in data:
+            require(is_number(data[key]) and 0 < data[key] <= 1000, f"{path}.{key}")
+    for extra in MATCH_PARSERS:
+        extra(data, path)
+
+
+def fmt(value):
+    text = f"{value:.3f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+def angle_gap(a, b):
+    """Smallest difference between two angles in degrees (350° vs 10° → 20°)."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def differences(obj, match):
+    """(learner-facing differences, unknown) for one object against a matcher."""
+    diffs, unknown = [], False
+    tol = match.get("tolerance", DEFAULT_TOLERANCE)
+    angle_tol = match.get("angle_tolerance", DEFAULT_ANGLE_TOLERANCE)
+    if "type" in match and obj["type"] != match["type"]:
+        diffs.append(f"種類が {obj['type']}（目標: {match['type']}）")
+    for key, label in VECTOR_LABELS.items():
+        if key not in match:
+            continue
+        rotation = key == "rotation"
+        limit = angle_tol if rotation else tol
+        unit = "°" if rotation else ""
+        for axis, actual, wanted in zip(AXES, obj[key], match[key]):
+            gap = angle_gap(actual, wanted) if rotation else abs(actual - wanted)
+            if gap > limit:
+                diffs.append(f"{label} {axis} が {fmt(actual)}{unit}"
+                             f"（目標: {fmt(wanted)}{unit} ±{fmt(limit)}{unit}）")
+    for extra in MATCH_TESTS:
+        more, missing = extra(obj, match)
+        diffs.extend(more)
+        unknown = unknown or missing
+    return diffs, unknown
+
+
+def matching(objects, match):
+    """(objects that match, objects that might match but cannot be judged now)."""
+    found, unknown = [], []
+    for obj in objects:
+        diffs, missing = differences(obj, match)
+        if not diffs:
+            (unknown if missing else found).append(obj)
+    return found, unknown
+
+
+def _parse_objects(data, path):
+    parse_match(data.get("match"), path + ".match")
+    require(is_count(data.get("count")), path + ".count")
+
+
+
+def _parse_objects_at(data, path):
+    parse_match(data.get("match"), path + ".match", location=False)
+    locations = data.get("locations")
+    require(isinstance(locations, list) and 0 < len(locations) <= MAX_LOCATIONS
+            and all(map(is_vector, locations)), path + ".locations")
+    if "exact" in data:
+        require(type(data["exact"]) is bool, path + ".exact")
+
+
+UNKNOWN_SHAPE = "編集モード中はメッシュの形を判定できません"
+
+
+def objects_check(data, snapshot):
+    """Exactly ``count`` visible objects satisfy ``match``."""
+    found, unknown = matching(snapshot["objects"], data["match"])
+    wanted = data["count"]
+    if len(found) == wanted and not unknown:
+        return outcome(PASS)
+    if unknown and len(found) <= wanted <= len(found) + len(unknown):
+        return outcome(UNKNOWN, [UNKNOWN_SHAPE])
+    return failure(data, f"条件に合うオブジェクトが{len(found)}個です（必要: {wanted}個）",
+                   *explain_miss(snapshot["objects"], data["match"], len(found) < wanted))
+
+
+objects_check.parser = _parse_objects
+kind("objects", {"match", "count"})(objects_check)
+
+
+def assign(locations, objects, tol):
+    """Locations that cannot each get a distinct object within ``tol`` (empty: all placed)."""
+    def near(obj, point):
+        return all(abs(a - b) <= tol for a, b in zip(obj["location"], point))
+
+    used = set()
+
+    def place(i):
+        if i == len(locations):
+            return True
+        for j, obj in enumerate(objects):
+            if j not in used and near(obj, locations[i]):
+                used.add(j)
+                if place(i + 1):
+                    return True
+                used.discard(j)
+        return False
+
+    if place(0):
+        return []
+    empty = [p for p in locations if not any(near(o, p) for o in objects)]
+    # Every spot has a candidate but two spots compete for one object.
+    return empty or list(locations)
+
+
+def objects_at_check(data, snapshot):
+    """Objects matching ``match`` stand at every listed location (one each).
+
+    With "exact" (default) no further matching objects may exist, so a
+    fifth leg or a leg left at the origin is a failure.
+    """
+    match = data["match"]
+    found, unknown = matching(snapshot["objects"], match)
+    if unknown:
+        return outcome(UNKNOWN, [UNKNOWN_SHAPE])
+    locations = data["locations"]
+    messages = []
+    if data.get("exact", True) and len(found) != len(locations):
+        messages.append(f"条件に合うオブジェクトが{len(found)}個です（必要: {len(locations)}個）")
+        messages.extend(explain_miss(snapshot["objects"], match, len(found) < len(locations)))
+    missing = assign(locations, found, match.get("tolerance", DEFAULT_TOLERANCE))
+    if missing:
+        spots = "、".join("(" + ", ".join(fmt(v) for v in p) + ")" for p in missing[:4])
+        messages.append(f"次の位置に置かれていません: {spots}")
+    if not messages:
+        return outcome(PASS)
+    return failure(data, messages[0], *messages[1:])
+
+
+objects_at_check.parser = _parse_objects_at
+kind("objects_at", {"match", "locations", "exact"})(objects_at_check)
+
+
+def explain_miss(objects, match, short):
+    """Extra explanation when too few objects match (refined in M2-06)."""
+    return []

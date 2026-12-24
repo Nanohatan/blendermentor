@@ -55,7 +55,40 @@
                                    "items": {"$ref": "#/$defs/check"}}}}
       ]
     },
-    "check": false,
+    "check": {"oneOf": [{"$ref": "#/$defs/check_objects"}, {"$ref": "#/$defs/check_objects_at"}]},
+    "number": {"type": "number", "minimum": -1000000, "maximum": 1000000},
+    "count": {"type": "integer", "minimum": 0, "maximum": 1000000},
+    "vector": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/number"}},
+    "match": {
+      "$comment": "許容誤差の既定値: tolerance 0.01（位置・寸法・スケール）、angle_tolerance 1度。",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["MESH", "CURVE", "SURFACE", "META", "FONT", "EMPTY", "LIGHT", "CAMERA",
+                          "ARMATURE", "LATTICE", "GREASEPENCIL", "GPENCIL", "CURVES", "POINTCLOUD",
+                          "VOLUME", "SPEAKER", "LIGHT_PROBE"]},
+        "location": {"$ref": "#/$defs/vector"},
+        "rotation": {"$ref": "#/$defs/vector"},
+        "scale": {"$ref": "#/$defs/vector"},
+        "dimensions": {"$ref": "#/$defs/vector"},
+        "tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+        "angle_tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000}
+      },
+      "anyOf": [{"required": ["type"]}, {"required": ["location"]}, {"required": ["rotation"]},
+                {"required": ["scale"]}, {"required": ["dimensions"]}]
+    },
+    "check_objects": {
+      "type": "object", "additionalProperties": false, "required": ["check", "match", "count"],
+      "properties": {"check": {"const": "objects"}, "message": {"$ref": "#/$defs/text"},
+                     "match": {"$ref": "#/$defs/match"}, "count": {"$ref": "#/$defs/count"}}
+    },
+    "check_objects_at": {
+      "type": "object", "additionalProperties": false, "required": ["check", "match", "locations"],
+      "properties": {"check": {"const": "objects_at"}, "message": {"$ref": "#/$defs/text"},
+                     "match": {"allOf": [{"$ref": "#/$defs/match"}, {"not": {"required": ["location"]}}]},
+                     "locations": {"type": "array", "minItems": 1, "maxItems": 20,
+                                   "items": {"$ref": "#/$defs/vector"}},
+                     "exact": {"type": "boolean"}}
+    },
     "step": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "title", "instruction"],
