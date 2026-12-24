@@ -9,11 +9,16 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 import bpy
 from .lesson.navigator import session, refresh
+from .lesson.errors import (Forbidden, LessonError, NotFound, PayloadTooLarge,
+                            PreconditionRequired, UnsupportedMediaType)
 
 _server = None
 _server_thread = None
 _last_companion_ping = 0.0
 SERVER_PORT = 8765
+LESSON_PREFIX = "/api/lesson/"
+LESSON_ACTIONS = {"load", "start", "resume", "pause", "hint", "complete-step", "select", "stop"}
+MAX_LESSON_BYTES = 1048576
 
 
 def is_companion_connected(timeout: float = 12.0) -> bool:
@@ -42,42 +47,98 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
 
     def do_OPTIONS(self):
+        if self._request_path().startswith(LESSON_PREFIX):
+            # The lesson API is same-origin only; never grant a CORS preflight.
+            return self._lesson_error(Forbidden("このAPIは同じ画面からのみ利用できます"))
         self.send_response(200)
         self._set_cors_headers()
         self.end_headers()
+
+    def _request_path(self):
+        return self.path.split("?", 1)[0]
 
     def _lesson_response(self, result, code=200):
         payload = json.dumps(result, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if "revision" in result:
+            self.send_header("ETag", f'"{result["revision"]}"')
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
+    def _lesson_error(self, exc):
+        status = getattr(exc, "status", 400)
+        code = getattr(exc, "code", "invalid_request")
+        self._lesson_response({"error": str(exc), "code": code}, status)
+
+    def _check_lesson_origin(self):
+        """Reject requests that did not come from the companion page itself.
+
+        Host blocks DNS rebinding; Origin blocks cross-site requests, which
+        browsers always label with Origin. Clients without Origin (curl,
+        tests) still have to address the server by its loopback name.
+        """
+        address = getattr(self.server, "server_address", None)
+        port = address[1] if address else SERVER_PORT
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        host = (self.headers.get("Host") or "").strip().lower()
+        origin = self.headers.get("Origin")
+        if host not in hosts or (
+                origin is not None and origin.strip().lower() not in {"http://" + h for h in hosts}):
+            raise Forbidden("このAPIは同じ画面からのみ利用できます")
+
+    def _lesson_revision(self):
+        value = self.headers.get("If-Match")
+        if value is None:
+            raise PreconditionRequired("If-Matchで表示中の進捗の版を指定してください")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        if not value.isascii() or not value.isdigit():
+            raise LessonError("If-Matchの形式が正しくありません")
+        return int(value)
+
     def _lesson_action(self):
         try:
-            size = int(self.headers.get("Content-Length", 0))
-            if not 0 <= size <= 1048576:
-                raise ValueError("教材は1 MiB以内にしてください")
+            self._check_lesson_origin()
+            action = self._request_path()[len(LESSON_PREFIX):]
+            if action not in LESSON_ACTIONS:
+                raise NotFound("不明な操作です")
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                raise LessonError("Content-Lengthが正しくありません") from None
+            if size < 0:
+                raise LessonError("Content-Lengthが正しくありません")
+            if size > MAX_LESSON_BYTES:
+                raise PayloadTooLarge("教材は1 MiB以内にしてください")
             if self.headers.get_content_type() != "application/json":
-                raise ValueError("JSON形式で送信してください")
-            action = self.path.split("/")[-1]
+                raise UnsupportedMediaType("JSON形式で送信してください")
             body = self.rfile.read(size)
-            revision = self.headers.get("If-Match")
-            revision = int(revision.strip('"')) if revision else None
+            revision = self._lesson_revision()
             value = body if action == "load" else None
             if action == "select":
                 value = json.loads(body)
             result = session.apply(action, value, revision)
+        except LessonError as exc:
+            return self._lesson_error(exc)
         except (ValueError, RecursionError) as exc:
-            return self._lesson_response({"error": str(exc)}, 400)
+            return self._lesson_error(LessonError(str(exc)))
         bpy.app.timers.register(refresh, first_interval=0.001)
         self._lesson_response(result)
 
+    def _lesson_status(self):
+        try:
+            self._check_lesson_origin()
+        except LessonError as exc:
+            return self._lesson_error(exc)
+        self._lesson_response(session.status())
+
     def do_GET(self):
-        if self.path == "/api/lesson/status":
-            return self._lesson_response(session.status())
+        if self._request_path() == LESSON_PREFIX + "status":
+            return self._lesson_status()
         clean_path = self.path.split("?")[0].lstrip("/")
 
         # 1. Web companion single-page app or static asset
@@ -294,7 +355,7 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        if self.path.startswith("/api/lesson/"):
+        if self._request_path().startswith(LESSON_PREFIX):
             return self._lesson_action()
         content_len = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_len) if content_len > 0 else b"{}"

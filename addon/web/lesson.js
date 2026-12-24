@@ -14,8 +14,12 @@
     const poll = action === "status";
     if (!poll) error.textContent = "";
     try {
-      const headers = {"Content-Type": "application/json"};
-      if (revision !== undefined) headers["If-Match"] = '"' + revision + '"';
+      if (!poll && revision === undefined) {
+        // Every change must name the revision it was based on (If-Match).
+        const current = await fetch("/api/lesson/status");
+        revision = (await current.json()).revision;
+      }
+      const headers = {"Content-Type": "application/json", "If-Match": '"' + revision + '"'};
       const response = await fetch("/api/lesson/" + action,
         poll ? {} : {method: "POST", headers, body: payload});
       const data = await response.json();

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from threading import RLock
 
+from .errors import InvalidTransition, LessonError, StaleRevision
 from .loader import load_lesson
 
 
@@ -33,7 +34,7 @@ class Session:
     def apply(self, action, value=None, revision=None):
         with self.lock:
             if revision is not None and revision != self.revision:
-                raise ValueError("進捗が変わりました。表示を確認してください")
+                raise StaleRevision("進捗が変わりました。表示を確認してください")
             if action == "load":
                 self._reset(load_lesson(value))
             elif action == "stop":
@@ -46,7 +47,7 @@ class Session:
             elif self.state == "running":
                 self._navigate(action, value)
             else:
-                raise ValueError("現在の状態では操作できません")
+                raise InvalidTransition("現在の状態では操作できません")
             self.revision += 1
             return self.status()
 
@@ -67,4 +68,4 @@ class Session:
         elif action == "select" and type(value) is int and 0 <= value < len(steps):
             self.index = value
         else:
-            raise ValueError("ステップを確認してください")
+            raise LessonError("ステップを確認してください")

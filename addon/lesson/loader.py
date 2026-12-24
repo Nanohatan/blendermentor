@@ -2,12 +2,13 @@
 import json
 from dataclasses import fields
 
+from .errors import InvalidLesson
 from .models import Lesson, Step
 
 
 def _require(condition, path):
     if not condition:
-        raise ValueError(f"教材の項目を確認してください（{path}）")
+        raise InvalidLesson(f"教材の項目を確認してください（{path}）")
 
 
 def _text(value):
@@ -36,7 +37,7 @@ def load_lesson(raw):
         data = json.loads(raw)
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError) as exc:
-        raise ValueError("有効なUTF-8のJSON教材を選んでください") from exc
+        raise InvalidLesson("有効なUTF-8のJSON教材を選んでください") from exc
     lesson = _record(data, Lesson, "lesson")
     _require(type(data.get("schema_version")) is int and data["schema_version"] == 1,
              "schema_version = 1")
