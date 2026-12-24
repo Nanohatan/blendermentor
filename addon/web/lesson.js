@@ -5,10 +5,11 @@
   const file = document.querySelector("#lessonFile");
   const body = document.querySelector("#lessonBody");
   const error = document.querySelector("#lessonError");
-  let revision, pending = false;
+  let revision, pending = false, sequence = 0;
 
   async function request(action, payload) {
     if (pending && action === "status") return;
+    const ticket = ++sequence;
     pending = true;
     const poll = action === "status";
     if (!poll) error.textContent = "";
@@ -18,13 +19,14 @@
       const response = await fetch("/api/lesson/" + action,
         poll ? {} : {method: "POST", headers, body: payload});
       const data = await response.json();
+      if (ticket !== sequence) return;
       if (!response.ok) throw new Error(data.error);
       if (!poll || revision !== data.revision) render(data);
       revision = data.revision;
     } catch (e) {
-      error.textContent = e.message;
+      if (ticket === sequence) error.textContent = e.message;
     } finally {
-      pending = false;
+      if (ticket === sequence) pending = false;
     }
   }
 
