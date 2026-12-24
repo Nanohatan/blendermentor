@@ -14,23 +14,32 @@
   let revision, busy = false, polling = false, sequence = 0, fileLocked = false;
 
   async function fetchJSON(url, options = {}) {
+    // The timeout covers the whole exchange: headers and body.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    let response;
+    let response, data;
     try {
       response = await fetch(url, {...options, signal: controller.signal});
+      try {
+        data = await response.json();
+      } catch (e) {
+        if (e && e.name === "AbortError") throw e;
+        data = undefined;  // not JSON
+      }
     } catch (e) {
       throw new Error(e && e.name === "AbortError"
         ? "Blenderから応答がありません" : "Blenderに接続できません");
     } finally {
       clearTimeout(timer);
     }
-    let data = {};
-    try { data = await response.json(); } catch (e) { /* non-JSON body */ }
     if (!response.ok) {
-      const failure = new Error(data.error || "Blenderでエラーが起きました（" + response.status + "）");
-      failure.code = data.code;
+      const failure = new Error((data && data.error)
+        || "Blenderでエラーが起きました（" + response.status + "）");
+      failure.code = data && data.code;
       throw failure;
+    }
+    if (!data || typeof data.revision !== "number") {
+      throw new Error("Blenderからの応答を読み取れません");
     }
     return data;
   }
@@ -58,14 +67,35 @@
     }
   }
 
+  // Show the server's state while the view stays locked (busy), so nothing
+  // can be sent from an outdated view in the meantime.
+  async function resync() {
+    try {
+      render(await fetchJSON(STATUS));
+      connection.textContent = "";
+    } catch (e) {
+      connection.textContent = e.message;
+    }
+  }
+
   async function act(action, payload) {
     if (busy) return;
     sequence++;
     setBusy(true);
     error.textContent = "";
-    let resync = false;
     try {
-      if (revision === undefined) revision = (await fetchJSON(STATUS)).revision;
+      if (revision === undefined) {
+        // The shown view is not tied to a revision (after a failure, or before
+        // the first poll). Never apply a change to a state the user has not
+        // seen: show the latest state and let them act again. Loading into an
+        // empty session is the one change that cannot overwrite anything.
+        const latest = await fetchJSON(STATUS);
+        render(latest);
+        if (!(action === "load" && latest.state === "idle")) {
+          error.textContent = "最新の状態を表示しました。内容を確認してからもう一度操作してください";
+          return;
+        }
+      }
       const data = await fetchJSON("/api/lesson/" + action, {
         method: "POST",
         headers: {"Content-Type": "application/json", "If-Match": '"' + revision + '"'},
@@ -73,19 +103,17 @@
       });
       render(data);
     } catch (e) {
-      if (e.code === "stale_revision") {
-        error.textContent = "ほかの画面で進捗が変わったため表示を更新しました。もう一度操作してください";
-      } else {
-        error.textContent = e.message;
-      }
+      error.textContent = e.code === "stale_revision"
+        ? "ほかの画面で進捗が変わったため表示を更新しました。もう一度操作してください"
+        : e.message;
       // After a timeout the change may still have been applied; after a
-      // conflict the view is outdated. Either way, show the server's state.
-      resync = true;
+      // conflict the view is outdated. Either way the shown view is no longer
+      // a known revision until the server's state has been rendered.
       revision = undefined;
+      await resync();
     } finally {
       setBusy(false);
     }
-    if (resync) poll();
   }
 
   function japaneseVoice() {

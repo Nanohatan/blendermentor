@@ -53,9 +53,16 @@ function harness({voices = [], selectedVoice = null} = {}) {
     SpeechSynthesisUtterance: function (text) { this.text = text; },
     // Each request waits until the test resolves it.
     fetch: (url, options = {}) => new Promise((resolve, reject) => {
-      const request = {url, options, resolve: (status, data) => resolve({
-        ok: status < 400, status, json: async () => data}), reject};
-      options.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), {name: "AbortError"})));
+      const aborted = () => Object.assign(new Error("aborted"), {name: "AbortError"});
+      const request = {url, options, reject,
+        resolve: (status, data) => resolve({ok: status < 400, status, json: async () => data}),
+        resolveText: (status, text) => resolve({ok: status < 400, status,
+          json: async () => JSON.parse(text)}),
+        // Headers arrive but the body never completes unless the request is aborted.
+        resolveStalled: status => resolve({ok: status < 400, status, json: () => new Promise((_, fail) =>
+          options.signal?.addEventListener("abort", () => fail(aborted())))}),
+      };
+      options.signal?.addEventListener("abort", () => reject(aborted()));
       requests.push(request);
     }),
   };
@@ -125,8 +132,11 @@ test("a hung change times out, unlocks the view and resynchronises", async () =>
   h.timers.at(-1)();                       // fire the abort timer
   await flush();
   assert.equal(h.elements.lessonError.textContent, "Blenderから応答がありません");
-  assert.ok(h.buttons().every(b => !b.disabled));
   assert.equal(h.requests.at(-1).url, "/api/lesson/status");
+  assert.ok(h.buttons().every(b => b.disabled), "locked until the latest state is shown");
+  h.requests.at(-1).resolve(200, {...RUNNING, revision: 5, state: "paused"});
+  await flush();
+  assert.ok(h.buttons().every(b => !b.disabled));
 });
 
 test("connection errors while polling stay out of the alert region", async () => {
@@ -183,4 +193,80 @@ test("read aloud lets the browser pick by language before voices load", async ()
   h.press("読み上げ");
   assert.equal(h.spoken[0].lang, "ja-JP");
   assert.equal(h.spoken[0].voice, undefined);
+});
+
+test("after a conflict, controls stay locked until the latest state is shown", async () => {
+  const h = harness();
+  await h.open();
+  h.press("中断");
+  await flush();
+  h.requests.shift().resolve(412, {error: "進捗が変わりました", code: "stale_revision"});
+  await flush();
+  // The resync GET is still pending: a click on the outdated view must not send anything.
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].url, "/api/lesson/status");
+  h.press("完了して次へ");
+  await flush();
+  assert.equal(h.requests.length, 1, "no change is sent from the outdated view");
+  h.requests.shift().resolve(200, {...RUNNING, revision: 9, index: 2, done: [0, 1]});
+  await flush();
+  assert.ok(h.buttons().every(b => !b.disabled));
+  h.press("完了して次へ");
+  await flush();
+  assert.equal(h.requests[0].options.headers["If-Match"], '"9"');
+});
+
+test("a change without a shown revision only shows the latest state", async () => {
+  const h = harness();
+  await h.open();
+  h.elements.lessonToggle.onclick();
+  h.elements.lessonToggle.onclick();
+  h.requests.shift().reject(new TypeError("Failed to fetch"));   // poll fails
+  await flush();
+  h.press("中断");                                             // view from revision 3 is still shown
+  await flush();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].options.method, "POST");          // revision 3 is known: allowed
+  h.requests.shift().reject(new TypeError("Failed to fetch"));  // change fails: revision unknown now
+  await flush();
+  h.requests.shift().reject(new TypeError("Failed to fetch"));  // resync fails too
+  await flush();
+  h.press("完了して次へ");
+  await flush();
+  assert.equal(h.requests[0].url, "/api/lesson/status", "it re-reads instead of posting");
+  h.requests.shift().resolve(200, {...RUNNING, revision: 12, index: 4, done: [0, 1, 2, 3]});
+  await flush();
+  assert.equal(h.requests.length, 0, "nothing is posted against an unseen revision");
+  assert.match(h.elements.lessonError.textContent, /最新の状態を表示しました/);
+});
+
+test("a stalled response body times out and is not treated as success", async () => {
+  const h = harness();
+  await h.open();
+  h.press("中断");
+  await flush();
+  const pending = h.requests.shift();
+  // Headers arrive, the body never does.
+  pending.resolveStalled(200);
+  await flush();
+  h.timers.at(-1)();
+  await flush();
+  assert.equal(h.elements.lessonError.textContent, "Blenderから応答がありません");
+  h.requests.shift().resolve(200, {...RUNNING, revision: 5});
+  await flush();
+  assert.ok(h.buttons().every(b => !b.disabled));
+});
+
+test("a 200 response that is not lesson JSON is an error", async () => {
+  const h = harness();
+  h.elements.lessonToggle.onclick();
+  h.requests.shift().resolveText(200, "<html>");
+  await flush();
+  assert.match(h.elements.lessonConnection.textContent, /応答を読み取れません/);
+  h.requests.splice(0);
+  h.elements.lessonToggle.onclick();
+  h.elements.lessonToggle.onclick();
+  h.requests.shift().resolve(200, {state: "idle"});            // no revision
+  await flush();
+  assert.match(h.elements.lessonConnection.textContent, /応答を読み取れません/);
 });

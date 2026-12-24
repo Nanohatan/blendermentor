@@ -259,6 +259,8 @@ def schema_valid(instance, schema, root=None):
         return False
     if "pattern" in schema and isinstance(instance, str) and not re.search(schema["pattern"], instance):
         return False
+    if isinstance(instance, str) and len(instance) > schema.get("maxLength", len(instance)):
+        return False
     if isinstance(instance, (int, float)) and not isinstance(instance, bool):
         if "minimum" in schema and instance < schema["minimum"]:
             return False
@@ -273,7 +275,7 @@ def schema_valid(instance, schema, root=None):
         if any(k in instance and not schema_valid(instance[k], sub, root) for k, sub in props.items()):
             return False
     if isinstance(instance, list):
-        if len(instance) < schema.get("minItems", 0):
+        if not schema.get("minItems", 0) <= len(instance) <= schema.get("maxItems", len(instance)):
             return False
         if "items" in schema and not all(schema_valid(v, schema["items"], root) for v in instance):
             return False
@@ -311,6 +313,8 @@ STEP_CHANGES = [
     {"highlight": {"level": "panel", "space": "PROPERTIES", "target": "transform_panel"}},
     {"highlight": {"level": "panel", "target": "DATA_PT_modifiers"}},
     {"highlight": {"level": "area", "color": "red"}},
+    {"instruction": "あ" * 1000}, {"instruction": "あ" * 1001}, {"hints": ["h"] * 20},
+    {"hints": ["h"] * 21}, {"shortcut": ["x" * 1001]},
 ]
 LESSON_CHANGES = [
     {}, {"schema_version": True}, {"schema_version": 2}, {"schema_version": "1"}, {"steps": []},
@@ -318,6 +322,9 @@ LESSON_CHANGES = [
     {"difficulty": "beginner"}, {"source": {}}, {"source": {"type": "youtube", "video_id": "abc"}},
     {"source": {"type": "vimeo", "video_id": "abc"}},
     {"source": {"type": "youtube", "video_id": "abc", "t": 1}}, {"extra": 1},
+    {"title": "t" * 1001}, {"objectives": ["o"] * 21},
+    {"steps": [{"id": str(i), "title": "t", "instruction": "i"} for i in range(200)]},
+    {"steps": [{"id": str(i), "title": "t", "instruction": "i"} for i in range(201)]},
 ]
 
 
@@ -335,7 +342,7 @@ class Validation(unittest.TestCase):
 
     def test_loader_and_schema_agree(self):
         for change, data in self.variants():
-            with self.subTest(change=change):
+            with self.subTest(change=repr(change)[:80]):
                 self.assertEqual(schema_valid(data, SCHEMA), loader_valid(data))
 
     def test_sample_is_valid(self):
@@ -762,3 +769,22 @@ class ExistingEndpoints(unittest.TestCase):
 
     def test_unknown_get_is_404(self):
         self.assertEqual(404, http("GET", "/api/lesson/unknown")[0])
+
+
+class PanelSize(unittest.TestCase):
+    """Codex M1 re-review #4: a large but valid lesson draws a bounded number of labels."""
+
+    def test_longest_valid_step_is_capped(self):
+        data = json.loads(SAMPLE)
+        data["steps"][0].update(instruction="あ" * 1000, explanation="い" * 1000, hints=["う" * 1000] * 20)
+        s = Session()
+        s.apply("load", json.dumps(data))
+        s.apply("start")
+        for _ in range(20):
+            s.apply("hint")
+        layout = FakeLayout()
+        with patch.object(navigator, "session", s):
+            navigator.draw_lesson(layout, 24)
+        labels = layout.sink["labels"]
+        self.assertLessEqual(len(labels), navigator.MAX_PANEL_LINES + 2)
+        self.assertIn("続きはブラウザ", labels[-1])

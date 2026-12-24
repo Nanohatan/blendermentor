@@ -6,6 +6,12 @@ from ..ui.highlight_targets import INJECTABLE_CLASS_MAP, REGION_TARGET_MAP, SPAC
 from .errors import InvalidLesson
 from .models import Lesson, Step
 
+# Size limits keep the Blender panel cheap to draw (every line is a widget
+# built on the main thread); schema.json states the same numbers.
+MAX_TEXT = 1000
+MAX_LIST = 20
+MAX_STEPS = 200
+
 HIGHLIGHT_LEVELS = ("area", "tab", "region", "panel")
 # Levels whose target selects what is drawn; the other levels ignore target.
 HIGHLIGHT_TARGETS = {"region": REGION_TARGET_MAP, "panel": INJECTABLE_CLASS_MAP}
@@ -17,7 +23,8 @@ def _require(condition, path):
 
 
 def _text(value):
-    return isinstance(value, str) and value.strip() and "\0" not in value
+    return (isinstance(value, str) and value.strip() and "\0" not in value
+            and len(value) <= MAX_TEXT)
 
 
 def _highlight(value, path):
@@ -47,7 +54,8 @@ def _record(data, model, path):
     for key in ("shortcut", "hints", "objectives"):
         if key in data:
             values = data[key]
-            _require(isinstance(values, list) and all(map(_text, values)), f"{path}.{key}")
+            _require(isinstance(values, list) and len(values) <= MAX_LIST
+                     and all(map(_text, values)), f"{path}.{key}")
             result[key] = tuple(values)
     return result
 
@@ -69,7 +77,7 @@ def load_lesson(raw):
         src = data["source"]
         _require(isinstance(src, dict) and set(src) == {"type", "video_id"}
                  and src["type"] == "youtube" and _text(src["video_id"]), "source")
-    _require(isinstance(data.get("steps"), list) and data["steps"], "steps")
+    _require(isinstance(data.get("steps"), list) and 0 < len(data["steps"]) <= MAX_STEPS, "steps")
     steps, ids = [], set()
     for index, item in enumerate(data["steps"]):
         path = f"steps[{index}]"

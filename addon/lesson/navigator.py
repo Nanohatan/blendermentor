@@ -3,6 +3,7 @@ import textwrap
 import bpy
 from .state import session
 
+MAX_PANEL_LINES = 40
 WATCH_INTERVAL = 0.1  # seconds between main-thread checks for HTTP-made changes
 OPERATOR_ACTIONS = {"start", "resume", "pause", "hint", "complete-step", "select", "stop"}
 _shown_revision = None
@@ -100,10 +101,14 @@ def draw_lesson(layout, width):
     titles = data["steps"]
     box.label(text=f'{data["title"]}  {len(data["done"])}/{len(titles)} 完了')
     if state == "running":
-        for text in [f"{i+1}. {titles[i]}", data["instruction"], " → ".join(data["shortcut"]),
-                     data["explanation"], *data["hints"]]:
-            for line in textwrap.wrap(text, max(10, width // 2)):
-                box.label(text=line)
+        lines = [line for text in [f"{i+1}. {titles[i]}", data["instruction"],
+                                   " → ".join(data["shortcut"]), data["explanation"], *data["hints"]]
+                 for line in textwrap.wrap(text, max(10, width // 2))]
+        # Every label is a widget rebuilt on each redraw; long lessons are read in the browser.
+        for line in lines[:MAX_PANEL_LINES]:
+            box.label(text=line)
+        if len(lines) > MAX_PANEL_LINES:
+            box.label(text="…続きはブラウザのレッスン画面で確認してください")
         row = box.row()
         if i:
             button(row, "前へ", "select", i-1)
