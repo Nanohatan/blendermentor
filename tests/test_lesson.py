@@ -1934,7 +1934,7 @@ class TableLesson(unittest.TestCase):
             table_scene(top={**flat, "location": (0, 0, 1.05)}),                # raise
             table_scene(top=TABLETOP),                                          # apply
             table_scene(new_cube, top=TABLETOP, selected="Cube.001"),          # add
-            table_scene(*table_legs(CORNERS[:1]), top=TABLETOP),                # leg
+            table_scene(*table_legs(CORNERS[:1]), top=TABLETOP, selected="Leg0"),  # leg
             table_scene(*table_legs(CORNERS), top=TABLETOP),                    # duplicate
         ]
         for i, snapshot in enumerate(steps):
@@ -1989,13 +1989,13 @@ class TableLesson(unittest.TestCase):
         self.assertIn("Tabキーでオブジェクトモードに戻ってください", status["feedback"]["messages"])
         self.assertEqual([], status["done"])
         new_cube = obj("Cube.001", mesh={"vertices": 8, "faces": 6})
-        dragging = dict(table_scene(new_cube, top=TABLETOP), busy=True)
+        dragging = dict(table_scene(new_cube, top=TABLETOP, selected="Cube.001"), busy=True)
         status = self.settle(dragging, 3)
         self.assertEqual("unknown", status["feedback"]["result"])     # mid-operation: cannot judge
         self.assertEqual([], status["done"])
         # A linked duplicate edited elsewhere: the mesh cannot be read, so not judged as done.
         unread = obj("Cube.001", mesh=None)
-        status = self.settle(table_scene(unread, top=TABLETOP), 3)
+        status = self.settle(table_scene(unread, top=TABLETOP, selected="Cube.001"), 3)
         self.assertEqual("unknown", status["feedback"]["result"])
         self.assertEqual([], status["done"])
 
@@ -2068,13 +2068,16 @@ class CodexM206Review(unittest.TestCase):
     def test_a_finished_tabletop_is_not_offered_as_the_missing_cube(self):
         result = self.judge_step("add", table_scene(top=TABLETOP))
         self.assertEqual("fail", result["result"])
-        self.assertFalse(any("「Cube」" in m for m in result["messages"]), result["messages"])
+        # Nothing suggests reshaping the finished tabletop "Cube" towards the cube's values.
+        self.assertFalse(any("目標" in m for m in result["messages"]), result["messages"])
+        self.assertIn("選択中の「Cube」は別の部品です", result["messages"])
 
     def test_too_many_cubes_does_not_ask_for_another(self):
         extra = [obj(f"Cube.00{i}", mesh={"vertices": 8, "faces": 6}) for i in (1, 2)]
         result = self.judge_step("add", table_scene(*extra, top=TABLETOP))
         text = " / ".join(result["messages"])
         self.assertNotIn("追加してください", text)
+        self.assertNotIn("Shift+A", text)
         self.assertIn("ちょうど1個", text)
         self.assertIn("条件に合っているもの: Cube.001、Cube.002", text)
 
@@ -2148,3 +2151,28 @@ class VideoReferences(unittest.TestCase):
         s.apply("load", json.dumps(data))
         s.apply("start")
         self.assertIsNone(s.status()["segment"])
+
+
+class CodexM206FinalReview(unittest.TestCase):
+    """Codex second re-review of M2-05/06 (5ce49b1)."""
+
+    def setUp(self):
+        self.steps = {s["id"]: s["validation"] for s in json.loads(SAMPLE)["steps"]}
+
+    def test_a_tabletop_without_faces_fails(self):
+        hollow = {**TABLETOP, "mesh": {"vertices": 8, "faces": 0}}
+        snapshot = table_scene(*table_legs(CORNERS), top=hollow)
+        self.assertEqual("fail", checks.evaluate(self.steps["duplicate"], snapshot)["result"])
+        for step in ("flatten", "raise"):
+            flat = {"dimensions": (2, 2, 0.1), "scale": (1, 1, 0.05), "mesh": {"vertices": 8, "faces": 0},
+                    "location": (0, 0, 1.05) if step == "raise" else (0, 0, 0)}
+            self.assertEqual("fail", checks.evaluate(self.steps[step], table_scene(top=flat))["result"])
+
+    def test_the_part_used_next_must_be_selected(self):
+        leg_scene = table_scene(*table_legs(CORNERS[:1]), top=TABLETOP, selected="Cube")
+        result = checks.evaluate(self.steps["leg"], leg_scene)
+        self.assertEqual("fail", result["result"])
+        self.assertIn("作った脚だけを選択した状態にしてください（次の手順で複製します）", result["messages"])
+        new_cube = obj("Cube.001", mesh={"vertices": 8, "faces": 6})
+        add_scene = table_scene(new_cube, top=TABLETOP, selected="Cube")
+        self.assertEqual("fail", checks.evaluate(self.steps["add"], add_scene)["result"])

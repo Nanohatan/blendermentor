@@ -468,6 +468,10 @@ def selection_check(data, snapshot):
             return failure(data, "オブジェクトが選択されていません")
         for obj in selected:
             diffs, missing = differences(obj, data["match"])
+            if diffs and obj["name"] in snapshot.get("claimed", ()):
+                # Another check of the step already accepts it as a different
+                # part: do not suggest reshaping a finished part.
+                return failure(data, f"選択中の「{obj['name']}」は別の部品です")
             if diffs:
                 return failure(data, f"選択中の「{obj['name']}」が条件と違います", "、".join(diffs[:3]))
             unknown = unknown or missing
