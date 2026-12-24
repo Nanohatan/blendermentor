@@ -305,3 +305,44 @@ test("a file chosen after the view changed is not loaded", async () => {
   await flush();
   assert.equal(h.requests[0].options.headers["If-Match"], '"s1.6"');
 });
+
+// M2-05: scene judgements change feedback_seq without changing the revision.
+const GRADED = {...RUNNING, graded: true, auto: [], feedback_seq: 1, feedback: null};
+const texts = el => el.children.flatMap(c => [c.textContent, ...texts(c)]);
+const reopen = h => { h.elements.lessonToggle.onclick(); h.elements.lessonToggle.onclick(); };
+
+test("new feedback is shown though the revision did not change", async () => {
+  const h = harness();
+  await h.open(GRADED);
+  assert.ok(texts(h.elements.lessonBody).includes("Blenderの操作を確認しています…"));
+  reopen(h);
+  h.requests.shift().resolve(200, {...GRADED, feedback_seq: 2,
+    feedback: {result: "fail", messages: ["条件に合うオブジェクトが3個です（必要: 4個）"]}});
+  await flush();
+  const shown = texts(h.elements.lessonBody);
+  assert.ok(shown.includes("まだ条件を満たしていません"));
+  assert.ok(shown.includes("条件に合うオブジェクトが3個です（必要: 4個）"));
+  h.press("完了して次へ");                    // the click still carries the same revision
+  await flush();
+  assert.equal(h.requests.at(-1).options.headers["If-Match"], '"s1.3"');
+});
+
+test("feedback text is inserted as text, not markup", async () => {
+  const h = harness();
+  await h.open({...GRADED, feedback: {result: "fail", messages: ["<img src=x onerror=alert(1)>"]}});
+  assert.ok(texts(h.elements.lessonBody).includes("<img src=x onerror=alert(1)>"));
+});
+
+test("auto and manual completions are marked differently", async () => {
+  const h = harness();
+  await h.open({...GRADED, index: 0, done: [0, 1], auto: [0]});
+  const select = h.elements.lessonBody.children.find(c => c.tag === "select");
+  assert.deepEqual(select.options.map(o => o.text), ["✓自動 1. a", "✓ 2. b", "3. c"]);
+  assert.ok(texts(h.elements.lessonBody).includes("✓ 自動で確認済み"));
+});
+
+test("a manual step shows no check box", async () => {
+  const h = harness();
+  await h.open({...GRADED, graded: false});
+  assert.ok(!texts(h.elements.lessonBody).some(t => t.includes("確認しています")));
+});

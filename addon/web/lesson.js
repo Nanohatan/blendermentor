@@ -13,7 +13,9 @@
   // restarts, so a view from an earlier run never matches a new lesson.
   // busy: a change is in flight; further clicks are ignored until it settles.
   // sequence: bumped by each change so a poll that started earlier is dropped.
-  let shown, busy = false, polling = false, sequence = 0, fileLocked = false, fileBase;
+  // shownFeedback: feedback_seq of the rendered view. Scene judgements change
+  // it without changing the revision, so they never make a click stale.
+  let shown, shownFeedback, busy = false, polling = false, sequence = 0, fileLocked = false, fileBase;
   const tagOf = data => data.session + "." + data.revision;
 
   async function fetchJSON(url, options = {}) {
@@ -62,7 +64,7 @@
       const data = await fetchJSON(STATUS);
       if (ticket !== sequence || busy) return;  // a change started meanwhile
       connection.textContent = "";
-      if (shown !== tagOf(data)) render(data);
+      if (shown !== tagOf(data) || shownFeedback !== data.feedback_seq) render(data);
     } catch (e) {
       if (ticket === sequence) connection.textContent = e.message;
     } finally {
@@ -150,6 +152,7 @@
 
   function render(data) {
     shown = tagOf(data);
+    shownFeedback = data.feedback_seq;
     body.replaceChildren();
     function add(tag, text = "") {
       const el = document.createElement(tag);
@@ -163,6 +166,8 @@
       return el;
     }
     const {state, steps, index, done} = data;
+    const auto = Array.isArray(data.auto) ? data.auto : [];
+    const mark = i => done.includes(i) ? (auto.includes(i) ? "✓自動 " : "✓ ") : "";
     fileLocked = state === "running" || state === "paused";
     file.disabled = busy || fileLocked;
     if (state === "idle") return;
@@ -182,8 +187,7 @@
       } else {
         const select = add("select");
         select.setAttribute("aria-label", "ステップ");
-        steps.forEach((title, i) => select.add(new Option(
-          (done.includes(i) ? "✓ " : "") + (i + 1) + ". " + title, i)));
+        steps.forEach((title, i) => select.add(new Option(mark(i) + (i + 1) + ". " + title, i)));
         select.value = index;
         select.onchange = () => act("select", JSON.stringify(Number(select.value)));
         add("h3", data.instruction);
@@ -191,6 +195,7 @@
         if (data.explanation) add("p", data.explanation);
         data.hints.forEach(h => add("p", "ヒント　" + h));
         if (data.more) button("ヒント", "hint");
+        renderCheck(add, data);
         add("button", "読み上げ").onclick = () => readAloud(data);
         add("hr");
         if (index) button("前へ", "select", index - 1);
@@ -200,6 +205,34 @@
       }
     }
     button("終了", "stop");
+  }
+
+  // Scene check of the current step: what is still wrong, or that Blender is
+  // watching. A passed step completes on its own and the view moves on.
+  function renderCheck(add, data) {
+    const box = add("div");
+    box.className = "lessonCheck";
+    box.setAttribute("role", "status");
+    const line = text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      box.append(p);
+    };
+    if (data.done.includes(data.index)) {
+      line(data.auto.includes(data.index) ? "✓ 自動で確認済み" : "✓ 完了済み（手動）");
+      return;
+    }
+    if (!data.graded) return;
+    const fb = data.feedback;
+    if (!fb) {
+      line("Blenderの操作を確認しています…");
+    } else if (fb.result === "pass") {
+      line("✓ 条件を満たしました。確認が終わると次へ進みます");
+    } else {
+      box.setAttribute("data-result", fb.result);
+      line(fb.result === "fail" ? "まだ条件を満たしていません" : "今は確認できません");
+      fb.messages.forEach(line);
+    }
   }
 
   // The file dialog can stay open while polling renders a newer state; the

@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import textwrap
 import bpy
+from .monitor import Monitor
+from .scene import capture
 from .state import session
 
 MAX_PANEL_LINES = 40
 WATCH_INTERVAL = 0.1  # seconds between main-thread checks for HTTP-made changes
 OPERATOR_ACTIONS = {"start", "resume", "pause", "hint", "complete-step", "select", "stop"}
 _shown_revision = None
+_shown_feedback = None
+monitor = Monitor(session, capture)
 _highlighted = None  # (lesson, step index) whose highlight was last started
 
 
 def refresh():
     """Redraw panels and update the lesson highlight. Main thread only."""
-    global _shown_revision, _highlighted
+    global _shown_revision, _shown_feedback, _highlighted
     from ..ui.highlight import clear_highlight_owned_by, trigger_highlight
     with session.lock:  # read revision, step and its position as one snapshot
         _shown_revision = session.revision
+        _shown_feedback = session.feedback_seq
         step = session.current_step()
         position = (id(session.lesson), session.index)
     for window in bpy.context.window_manager.windows:
@@ -42,17 +47,23 @@ def _watch_session():
     replacing bpy.app.timers.register calls from request threads (Blender's
     timer list is not locked, see the M1 fix report).
     """
-    if session.revision != _shown_revision:
+    # Any exception would unregister this timer for good, so none may escape.
+    try:
+        monitor.tick()  # judge the current step (scene read here, on the main thread)
+    except Exception as exc:
+        print(f"[BlenderMentor] Lesson check failed: {exc}")
+    if session.revision != _shown_revision or session.feedback_seq != _shown_feedback:
         try:
             refresh()
-        except Exception as exc:  # an exception would unregister this timer for good
+        except Exception as exc:
             print(f"[BlenderMentor] Lesson refresh failed: {exc}")
     return WATCH_INTERVAL
 
 
 def register():
-    global _shown_revision
+    global _shown_revision, _shown_feedback
     _shown_revision = session.revision
+    _shown_feedback = session.feedback_seq
     if not bpy.app.timers.is_registered(_watch_session):
         bpy.app.timers.register(_watch_session, first_interval=WATCH_INTERVAL, persistent=True)
 
@@ -86,6 +97,22 @@ class BLENDERMENTOR_OT_lesson(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def check_lines(data):
+    """Panel lines for the scene check of the current step."""
+    i = data["index"]
+    if i in data["done"]:
+        return ["✓ 自動で確認済み" if i in data["auto"] else "✓ 完了済み（手動）"]
+    if not data["graded"]:
+        return []
+    feedback = data["feedback"]
+    if feedback is None:
+        return ["Blenderの操作を確認しています…"]
+    if feedback["result"] == "pass":
+        return ["✓ 条件を満たしました。確認が終わると次へ進みます"]
+    header = "まだ条件を満たしていません" if feedback["result"] == "fail" else "今は確認できません"
+    return [header, *feedback["messages"]]
+
+
 def draw_lesson(layout, width):
     data = session.status()
     state = data["state"]
@@ -102,7 +129,8 @@ def draw_lesson(layout, width):
     box.label(text=f'{data["title"]}  {len(data["done"])}/{len(titles)} 完了')
     if state == "running":
         lines = [line for text in [f"{i+1}. {titles[i]}", data["instruction"],
-                                   " → ".join(data["shortcut"]), data["explanation"], *data["hints"]]
+                                   " → ".join(data["shortcut"]), data["explanation"], *data["hints"],
+                                   *check_lines(data)]
                  for line in textwrap.wrap(text, max(10, width // 2))]
         # Every label is a widget rebuilt on each redraw; long lessons are read in the browser.
         for line in lines[:MAX_PANEL_LINES]:

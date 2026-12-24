@@ -13,3 +13,8 @@
 #lesson:not([hidden]) ~ .workspace { display:none !important; }
 #lessonConnection { color:#c8d2de; }
 #lesson[aria-busy=true] #lessonBody { opacity:.7; }
+
+#lesson .lessonCheck { border-left: 3px solid #4caf50; padding: 4px 8px; margin: 8px 0; }
+#lesson .lessonCheck[data-result="fail"] { border-left-color: #e0a030; }
+#lesson .lessonCheck[data-result="unknown"] { border-left-color: #888; }
+#lesson .lessonCheck p { margin: 2px 0; }

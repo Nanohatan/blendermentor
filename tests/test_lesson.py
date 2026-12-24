@@ -8,6 +8,7 @@ CompanionScript also runs `node --test tests/js` when node is installed.
 import copy
 import importlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -47,6 +48,8 @@ with patch.dict(sys.modules, {package.__name__: package, **FAKE_BLENDER}):
     state_module = importlib.import_module(package.__name__ + ".lesson.state")
     errors = importlib.import_module(package.__name__ + ".lesson.errors")
     checks = importlib.import_module(package.__name__ + ".lesson.checks")
+    monitor_module = importlib.import_module(package.__name__ + ".lesson.monitor")
+    scene_module = importlib.import_module(package.__name__ + ".lesson.scene")
     Session = type(server.session)
 
 
@@ -560,8 +563,10 @@ class Boundaries(unittest.TestCase):
 
     def test_watcher_refreshes_once_per_revision(self):
         fresh = Session()
-        with patch.object(navigator, "session", fresh), patch.object(navigator, "refresh") as refresh:
+        with patch.object(navigator, "session", fresh), patch.object(navigator, "refresh") as refresh, \
+                patch.object(navigator, "monitor", monitor_module.Monitor(fresh, lambda: None)):
             navigator._shown_revision = fresh.revision
+            navigator._shown_feedback = fresh.feedback_seq
             self.assertEqual(navigator.WATCH_INTERVAL, navigator._watch_session())
             refresh.assert_not_called()
             fresh.apply("load", SAMPLE)
@@ -1491,3 +1496,299 @@ class CodexM2TransformFinalReview(unittest.TestCase):
         message = judge(check, snapshot=scene(obj(selected=True, location=(1.000004, 0, 0))))["messages"][1]
         self.assertIn("1.000004", message)
         self.assertIn("±0.000001", message)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class MonitorRules(unittest.TestCase):
+    """M2-05: judging on a timer, settling, auto-completion and its guards."""
+
+    CHECK = {"check": "objects", "match": {"type": "MESH", "location": [0, 0, 1]}, "count": 1}
+
+    def setUp(self):
+        self.s = Session()
+        self.s.apply("load", graded_sample({"type": "scene", "checks": [self.CHECK]}))
+        self.s.apply("start")
+        self.clock = Clock()
+        self.snapshot = scene(obj(location=(0, 0, 0)))
+        self.m = monitor_module.Monitor(self.s, lambda: self.snapshot, clock=self.clock)
+
+    def run_for(self, seconds, step=0.1):
+        results = []
+        end = self.clock.now + seconds
+        while self.clock.now < end - 1e-9:
+            results.append(self.m.tick())
+            self.clock.now += step
+        return results
+
+    def place(self, z):
+        self.snapshot = scene(obj(location=(0, 0, z)))
+
+    def test_completes_after_passing_for_the_settle_time(self):
+        self.run_for(1)
+        self.assertEqual("fail", self.s.status()["feedback"]["result"])
+        self.place(1)
+        self.clock.now += monitor_module.INTERVAL
+        self.m.tick()
+        self.assertEqual([], self.s.status()["done"])        # just reached: not yet
+        self.assertEqual("pass", self.s.status()["feedback"]["result"])
+        self.run_for(1)
+        status = self.s.status()
+        self.assertEqual(([0], [0], 1), (status["done"], status["auto"], status["index"]))
+
+    def test_passing_through_the_target_does_not_complete(self):
+        for z in (0.2, 0.6, 1.0, 1.4, 1.8, 1.0, 0.5):       # a drag that crosses z=1 twice
+            self.place(z)
+            self.run_for(0.3)
+        self.assertEqual([], self.s.status()["done"])
+
+    def test_busy_operator_or_unreadable_scene_is_unknown(self):
+        self.snapshot = dict(scene(obj(location=(0, 0, 1))), busy=True)
+        self.run_for(2)
+        self.assertEqual("unknown", self.s.status()["feedback"]["result"])
+        self.assertEqual([], self.s.status()["done"])
+
+        def broken():
+            raise RuntimeError("context is incomplete")
+        self.m.capture = broken
+        self.run_for(2)
+        self.assertEqual("unknown", self.s.status()["feedback"]["result"])
+        self.assertEqual([], self.s.status()["done"])
+
+    def test_completes_once_and_then_watches_the_next_step(self):
+        self.place(1)
+        self.run_for(3)
+        status = self.s.status()
+        # Step 1 has the same condition and is already met: it completes too,
+        # each step on its own settle time; manual step 2 is never auto-completed.
+        self.assertEqual(([0, 1], [0, 1], 2), (status["done"], status["auto"], status["index"]))
+        self.run_for(3)
+        self.assertEqual([0, 1], self.s.status()["done"])
+
+    def test_pause_stops_judging(self):
+        self.place(1)
+        self.m.tick()
+        self.s.apply("pause")
+        seq = self.s.feedback_seq
+        self.assertEqual([None] * 10, self.run_for(1))
+        self.assertEqual(seq, self.s.feedback_seq)
+        self.s.apply("resume")
+        self.m.tick()
+        self.assertEqual([], self.s.status()["done"])         # the wait starts again after resuming
+        self.run_for(1)
+        self.assertEqual([0], self.s.status()["done"])
+
+    def test_learner_moving_during_the_wait_restarts_it(self):
+        self.place(1)
+        self.m.tick()
+        self.clock.now += 0.3
+        self.s.apply("select", 1)
+        self.s.apply("select", 0)
+        self.m.tick()
+        self.assertEqual([], self.s.status()["done"])
+        self.clock.now += 0.3
+        self.m.tick()
+        self.assertEqual([], self.s.status()["done"])
+        self.run_for(1)
+        self.assertEqual([0], self.s.status()["done"])
+
+    def test_undo_before_settling_cancels(self):
+        self.place(1)
+        self.run_for(0.3)
+        self.place(0)                                          # Ctrl+Z
+        self.run_for(0.3)
+        self.place(1)
+        self.run_for(0.3)
+        self.assertEqual([], self.s.status()["done"])
+
+    def test_manual_completion_while_passing(self):
+        self.place(1)
+        self.m.tick()
+        self.s.apply("complete-step")
+        self.run_for(0.2)
+        self.assertEqual(([0], []), (self.s.status()["done"], self.s.status()["auto"]))
+
+    def test_interval_limits_judgements(self):
+        calls = []
+        self.m.capture = lambda: calls.append(1) or self.snapshot
+        for _ in range(10):
+            self.m.tick()
+            self.clock.now += 0.05
+        self.assertEqual(2, len(calls))
+
+    def test_three_legs_never_complete(self):
+        legs_check = {"check": "objects_at", "match": LEG, "locations": CORNERS}
+        self.s.apply("stop")
+        self.s.apply("load", graded_sample({"type": "scene", "checks": [legs_check]}))
+        self.s.apply("start")
+        self.snapshot = scene(*legs(CORNERS[:3]))
+        self.run_for(5)
+        self.assertEqual([], self.s.status()["done"])
+        self.snapshot = scene(*legs(CORNERS))
+        self.run_for(1)
+        self.assertEqual([0], self.s.status()["done"])
+
+
+class WatchTimer(unittest.TestCase):
+    """M2-05: the persistent main-thread timer judges, refreshes and survives errors."""
+
+    def test_register_and_unregister_the_timer(self):
+        timers = navigator.bpy.app.timers
+        timers.reset_mock()
+        timers.is_registered.return_value = False
+        navigator.register()
+        timers.register.assert_called_once()
+        self.assertIs(navigator._watch_session, timers.register.call_args.args[0])
+        timers.is_registered.return_value = True
+        navigator.unregister()
+        timers.unregister.assert_called_once_with(navigator._watch_session)
+
+    def test_feedback_change_redraws_without_a_revision_change(self):
+        fresh = Session()
+        fresh.apply("load", graded_sample({"type": "scene", "checks": [MonitorRules.CHECK]}))
+        fresh.apply("start")
+        snapshot = scene(obj(location=(0, 0, 0)))
+        with patch.object(navigator, "session", fresh), patch.object(navigator, "refresh") as refresh, \
+                patch.object(navigator, "monitor", monitor_module.Monitor(fresh, lambda: snapshot)):
+            navigator._shown_revision = fresh.revision
+            navigator._shown_feedback = fresh.feedback_seq
+            navigator._watch_session()
+            refresh.assert_called_once()
+            self.assertEqual(fresh.revision, fresh.status()["revision"])
+
+    def test_a_failing_monitor_does_not_stop_the_timer(self):
+        broken = MagicMock()
+        broken.tick.side_effect = RuntimeError("boom")
+        with patch.object(navigator, "monitor", broken), patch.object(navigator, "refresh"), \
+                patch("builtins.print"):
+            self.assertEqual(navigator.WATCH_INTERVAL, navigator._watch_session())
+
+
+class FakeVec(list):
+    pass
+
+
+class FakeQuat:
+    def __init__(self, euler):
+        self.euler = euler
+
+    def to_euler(self, order):
+        assert order == "XYZ"
+        return list(self.euler)
+
+
+class FakeMatrix:
+    def __init__(self, location, euler, scale):
+        self.parts = (list(location), FakeQuat(euler), list(scale))
+
+    def decompose(self):
+        return self.parts
+
+
+class FakeObject:
+    def __init__(self, name, type="MESH", location=(0, 0, 0), euler=(0, 0, 0), scale=(1, 1, 1),
+                 dimensions=(2, 2, 2), visible=True, selected=False, mode="OBJECT", counts=(8, 6)):
+        self.name, self.type, self.mode = name, type, mode
+        self.matrix_world = FakeMatrix(location, euler, scale)
+        self.dimensions = list(dimensions)
+        self.visible, self.selected = visible, selected
+        self.data = MagicMock()
+        self.data.vertices = [0] * counts[0]
+        self.data.polygons = [0] * counts[1]
+
+    def visible_get(self, view_layer=None):
+        return self.visible
+
+    def select_get(self, view_layer=None):
+        return self.selected
+
+
+class Collection(list):
+    active = None
+
+
+def fake_context(objects, mode="OBJECT", active=None, modal=()):
+    context = MagicMock()
+    context.view_layer.objects = Collection(objects)
+    context.view_layer.objects.active = active
+    context.mode = mode
+    window = MagicMock()
+    window.modal_operators = [MagicMock(bl_idname=name) for name in modal]
+    context.window_manager.windows = [window]
+    return context
+
+
+class SceneSnapshot(unittest.TestCase):
+    """M2-05: the snapshot copies plain values from bpy objects."""
+
+    def test_visible_objects_in_world_space_and_degrees(self):
+        cube = FakeObject("Cube", location=(1, 2, 3), euler=(0, 0, math.pi / 2), selected=True)
+        hidden = FakeObject("Hidden", visible=False)
+        snap = scene_module.capture(fake_context([cube, hidden], active=cube))
+        self.assertEqual(["Cube"], [o["name"] for o in snap["objects"]])
+        entry = snap["objects"][0]
+        self.assertEqual([1.0, 2.0, 3.0], entry["location"])
+        self.assertAlmostEqual(90.0, entry["rotation"][2])
+        self.assertEqual({"vertices": 8, "faces": 6}, entry["mesh"])
+        self.assertTrue(entry["selected"] and entry["active"])
+        self.assertEqual(("OBJECT", "Cube", False), (snap["mode"], snap["active"], snap["busy"]))
+        json.dumps(snap)  # plain data only
+
+    def test_edit_mode_mesh_is_not_read(self):
+        editing = FakeObject("Cube", mode="EDIT")
+        snap = scene_module.capture(fake_context([editing], mode="EDIT_MESH", active=editing))
+        self.assertIsNone(snap["objects"][0]["mesh"])
+        self.assertNotIn("mesh", scene_module.capture(fake_context([FakeObject("L", type="LIGHT")]))["objects"][0])
+
+    def test_modal_transform_marks_busy(self):
+        for name, busy in (("TRANSFORM_OT_translate", True), ("transform.rotate", True),
+                           ("MESH_OT_extrude_region", True), ("VIEW3D_OT_rotate", False),
+                           ("SOME_OT_timer", False)):
+            with self.subTest(name=name):
+                snap = scene_module.capture(fake_context([], modal=[name]))
+                self.assertEqual(busy, snap["busy"])
+
+    def test_no_view_layer_or_too_many_objects(self):
+        context = MagicMock(view_layer=None)
+        self.assertIsNone(scene_module.capture(context))
+        many = [FakeObject(f"O{i}", counts=(0, 0)) for i in range(scene_module.MAX_OBJECTS + 1)]
+        self.assertIsNone(scene_module.capture(fake_context(many)))
+
+
+class PanelFeedback(unittest.TestCase):
+    """M2-05: the Blender panel shows the check of the current step."""
+
+    BASE = {"index": 0, "done": [], "auto": [], "graded": True, "feedback": None}
+
+    def test_lines(self):
+        cases = [
+            ({}, ["Blenderの操作を確認しています…"]),
+            ({"graded": False}, []),
+            ({"feedback": {"result": "pass", "messages": []}},
+             ["✓ 条件を満たしました。確認が終わると次へ進みます"]),
+            ({"feedback": {"result": "fail", "messages": ["脚が3本です"]}},
+             ["まだ条件を満たしていません", "脚が3本です"]),
+            ({"feedback": {"result": "unknown", "messages": ["操作の途中"]}}, ["今は確認できません", "操作の途中"]),
+            ({"done": [0], "auto": [0]}, ["✓ 自動で確認済み"]),
+            ({"done": [0], "graded": False}, ["✓ 完了済み（手動）"]),
+        ]
+        for change, lines in cases:
+            with self.subTest(change=change):
+                self.assertEqual(lines, navigator.check_lines({**self.BASE, **change}))
+
+    def test_panel_draws_feedback_of_a_running_lesson(self):
+        fresh = Session()
+        fresh.apply("load", graded_sample({"type": "scene", "checks": [MonitorRules.CHECK]}))
+        fresh.apply("start")
+        token, _ = fresh.grading_target()
+        fresh.set_feedback(token, checks.outcome(checks.FAIL, ["脚が3本です"]))
+        layout = FakeLayout()
+        with patch.object(navigator, "session", fresh):
+            navigator.draw_lesson(layout, 400)
+        self.assertIn("脚が3本です", layout.sink["labels"])
