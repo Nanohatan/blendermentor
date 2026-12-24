@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import math
 import textwrap
 import bpy
 from .monitor import Monitor
 from .scene import capture
 from .state import session
+from .video import clock
 
 MAX_PANEL_LINES = 40
 WATCH_INTERVAL = 0.1  # seconds between main-thread checks for HTTP-made changes
@@ -121,6 +123,15 @@ class BLENDERMENTOR_OT_lesson(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def video_lines(data):
+    """The video segment of the step; it plays in the browser."""
+    segment = data.get("segment")
+    if not segment:
+        return []
+    start, end = segment
+    return [f"動画 {clock(start)}〜{clock(math.ceil(end))}（ブラウザのレッスン画面で再生できます）"]
+
+
 def check_lines(data):
     """Panel lines for the scene check of the current step."""
     i = data["index"]
@@ -154,6 +165,7 @@ def draw_lesson(layout, width):
     if state == "running":
         lines = [line for text in [f"{i+1}. {titles[i]}", data["instruction"],
                                    " → ".join(data["shortcut"]), data["explanation"], *data["hints"],
+                                   *video_lines(data),
                                    *check_lines(data)]
                  for line in textwrap.wrap(text, max(10, width // 2))]
         # Every label is a widget rebuilt on each redraw; long lessons are read in the browser.

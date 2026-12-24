@@ -9,11 +9,12 @@ const SOURCE = readFileSync(new URL("../../addon/web/lesson.js", import.meta.url
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class Element {
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
   constructor(tag) {
     Object.assign(this, {tag, children: [], textContent: "", disabled: false, hidden: false,
                          attributes: {}, className: "", value: "", options: []});
   }
-  append(child) { this.children.push(child); }
+  append(child) { child.parent = this; this.children.push(child); }
   replaceChildren() { this.children = []; }
   setAttribute(name, value) { this.attributes[name] = value; }
   add(option) { this.options.push(option); }
@@ -30,9 +31,9 @@ const RUNNING = {state: "running", revision: 3, session: "s1", title: "T", objec
                  index: 0, done: [], instruction: "立方体を選択", explanation: "説明", shortcut: ["S"],
                  hints: [], more: false};
 
-function harness({voices = [], selectedVoice = null} = {}) {
+function harness({voices = [], selectedVoice = null, online = true} = {}) {
   const elements = Object.fromEntries(
-    ["lesson", "lessonToggle", "lessonFile", "lessonBody", "lessonError", "lessonConnection"]
+    ["lesson", "lessonToggle", "lessonFile", "lessonBody", "lessonError", "lessonConnection", "lessonVideo"]
       .map(id => [id, new Element(id)]));
   elements.lesson.hidden = true;
   const requests = [];
@@ -49,6 +50,7 @@ function harness({voices = [], selectedVoice = null} = {}) {
     clearTimeout: () => {},
     setInterval: () => 0,
     selectedVoice,
+    navigator: {onLine: online},
     ttsRate: 1.2,
     SpeechSynthesisUtterance: function (text) { this.text = text; },
     // Each request waits until the test resolves it.
@@ -359,4 +361,96 @@ test("a new judgement refreshes only the check, keeping the controls", async () 
   assert.equal(h.buttons().find(b => b.textContent === "完了して次へ"), done);
   const shown = texts(h.elements.lessonBody);
   assert.ok(shown.includes("二つ目") && !shown.includes("一つ目"));
+});
+
+// M3: the video segment of the current step.
+const WITH_VIDEO = {...GRADED, video_id: "M3testVideo", segment: [12.4, 34.2]};
+const videoParts = h => h.elements.lessonVideo.children;
+const frameOf = h => videoParts(h).find(c => c.tag === "iframe");
+const videoButton = h => videoParts(h).find(c => c.tag === "button");
+
+test("a step's segment plays in a privacy-enhanced embed", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  assert.equal(videoParts(h)[0].textContent, "動画の該当場面 0:12〜0:35");
+  assert.equal(frameOf(h), undefined, "nothing plays until asked");
+  videoButton(h).onclick();
+  const frame = frameOf(h);
+  assert.equal(frame.src, "https://www.youtube-nocookie.com/embed/M3testVideo?start=12&end=35&autoplay=1&rel=0");
+  assert.match(frame.attributes.sandbox, /allow-scripts/);
+  assert.equal(videoButton(h).textContent, "もう一度見る");
+  const link = videoParts(h).find(c => c.tag === "a");
+  assert.equal(link.href, "https://www.youtube.com/watch?v=M3testVideo&t=12s");
+  assert.equal(link.rel, "noopener noreferrer");
+});
+
+test("replaying restarts with a fresh player", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  const first = frameOf(h);
+  videoButton(h).onclick();
+  assert.notEqual(frameOf(h), first);
+  assert.equal(videoParts(h).filter(c => c.tag === "iframe").length, 1);
+});
+
+test("moving to another step stops the previous segment; a redraw of the same step does not", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  const playing = frameOf(h);
+  reopen(h);
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 4, hints: ["ヒント1"]});   // same step
+  await flush();
+  assert.equal(frameOf(h), playing);
+  reopen(h);
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 5, index: 1, segment: [40, 50]});
+  await flush();
+  assert.equal(frameOf(h), undefined, "the old player is gone");
+  assert.equal(videoParts(h)[0].textContent, "動画の該当場面 0:40〜0:50");
+  reopen(h);
+  h.requests.shift().resolve(200, {...WITH_VIDEO, revision: 6, index: 1, segment: [40, 50], state: "paused"});
+  await flush();
+  assert.equal(videoParts(h).length, 0);
+});
+
+test("offline: the steps stay usable and the player is not loaded", async () => {
+  const h = harness({online: false});
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  assert.equal(frameOf(h), undefined);
+  assert.match(videoParts(h)[1].textContent, /オフライン/);
+  assert.ok(h.buttons().some(b => b.textContent === "完了して次へ"));
+});
+
+test("no video, no segment, or an invalid id", async () => {
+  let h = harness();
+  await h.open(GRADED);
+  assert.equal(videoParts(h).length, 0);
+  h = harness();
+  await h.open({...WITH_VIDEO, segment: null});
+  assert.equal(videoButton(h), undefined);
+  assert.equal(videoParts(h)[0].textContent, "この手順に対応する動画の場面はありません");
+  assert.equal(videoParts(h).find(c => c.tag === "a").href, "https://www.youtube.com/watch?v=M3testVideo");
+  for (const bad of ["x\"><script>", "M3testVideo&list=1", "../../etc", 42]) {
+    h = harness();
+    await h.open({...WITH_VIDEO, video_id: bad});
+    assert.equal(videoParts(h).length, 0, String(bad));
+  }
+  for (const segment of [[5, 5], [-1, 3], ["1", 3], [1], [1, Infinity]]) {
+    h = harness();
+    await h.open({...WITH_VIDEO, segment});
+    assert.equal(videoButton(h), undefined, JSON.stringify(segment));
+  }
+});
+
+test("the end of the video is not a pass condition", async () => {
+  const h = harness();
+  await h.open(WITH_VIDEO);
+  videoButton(h).onclick();
+  // Nothing listens to the player: no request is sent when it ends.
+  const before = h.requests.length;
+  await flush();
+  assert.equal(h.requests.length, before);
+  assert.ok(!SOURCE.includes("onStateChange") && !SOURCE.includes("postMessage"));
 });

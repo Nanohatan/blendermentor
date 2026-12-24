@@ -6,6 +6,7 @@
   const body = document.querySelector("#lessonBody");
   const error = document.querySelector("#lessonError");
   const connection = document.querySelector("#lessonConnection");
+  const video = document.querySelector("#lessonVideo");
   const TIMEOUT_MS = 8000;
   const STATUS = "/api/lesson/status";
   // shown: the version tag ("<session>.<revision>") of the rendered view, sent
@@ -159,7 +160,78 @@
     window.speechSynthesis.speak(utterance);
   }
 
+  // ---- Video (M3). The video area lives outside the body so redraws of the
+  // same step (a hint, a judgement) leave a playing segment alone; moving to
+  // another step, pausing or stopping empties it, which stops the player.
+  // Only the 11-character ID and whole seconds reach the URLs built here.
+  const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+  let videoKey = "";
+
+  function clockText(total) {
+    const h = Math.floor(total / 3600), m = Math.floor(total / 60) % 60, s = total % 60;
+    const two = n => String(n).padStart(2, "0");
+    return h ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s);
+  }
+
+  function segmentOf(data) {
+    const seg = data.segment;
+    if (!Array.isArray(seg) || seg.length !== 2
+        || !seg.every(n => typeof n === "number" && Number.isFinite(n) && n >= 0) || seg[0] >= seg[1]) {
+      return null;
+    }
+    return [Math.floor(seg[0]), Math.ceil(seg[1])];
+  }
+
+  function renderVideo(data) {
+    const id = data.state === "running" && typeof data.video_id === "string"
+      && VIDEO_ID.test(data.video_id) ? data.video_id : null;
+    const seg = id && segmentOf(data);
+    const key = id ? [data.session, id, data.index, seg].join("|") : "";
+    if (key === videoKey) return;
+    videoKey = key;
+    video.replaceChildren();
+    if (!id) return;
+    const add = (tag, text = "") => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      video.append(el);
+      return el;
+    };
+    add("h3", seg ? "動画の該当場面 " + clockText(seg[0]) + "〜" + clockText(seg[1])
+                  : "この手順に対応する動画の場面はありません");
+    const status = add("p");
+    status.setAttribute("aria-live", "polite");
+    let frame;
+    if (seg) {
+      const play = add("button", "この場面を再生");
+      play.onclick = () => {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          status.textContent = "オフラインのため動画を再生できません。手順と採点はこのまま使えます";
+          return;
+        }
+        status.textContent = "";
+        if (frame) frame.remove();  // a new player restarts the segment from its start
+        frame = document.createElement("iframe");
+        frame.title = "動画の該当場面";
+        frame.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+        frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation allow-popups");
+        frame.src = "https://www.youtube-nocookie.com/embed/" + id + "?start=" + seg[0]
+          + "&end=" + seg[1] + "&autoplay=1&rel=0";
+        video.append(frame);
+        play.textContent = "もう一度見る";
+      };
+    }
+    const link = add("a", "YouTubeで開く");
+    link.href = "https://www.youtube.com/watch?v=" + id + (seg ? "&t=" + seg[0] + "s" : "");
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    add("p", "再生できない場合（埋め込みが許可されていない動画など）は「YouTubeで開く」を使ってください。"
+      + "手順と採点は動画なしでも進められます。").className = "lessonNote";
+  }
+
   function render(data) {
+    renderVideo(data);
     shown = tagOf(data);
     shownFeedback = data.feedback_seq;
     checkBox = undefined;

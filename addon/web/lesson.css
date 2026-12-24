@@ -18,3 +18,7 @@
 #lesson .lessonCheck[data-result="fail"] { border-left-color: #e0a030; }
 #lesson .lessonCheck[data-result="unknown"] { border-left-color: #888; }
 #lesson .lessonCheck p { margin: 2px 0; }
+
+#lessonVideo iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; margin-top: 8px; }
+#lessonVideo .lessonNote { font-size: 0.85em; opacity: 0.8; }
+#lessonVideo a { margin-left: 8px; }

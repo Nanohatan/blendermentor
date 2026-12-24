@@ -2176,3 +2176,21 @@ class CodexM206FinalReview(unittest.TestCase):
         new_cube = obj("Cube.001", mesh={"vertices": 8, "faces": 6})
         add_scene = table_scene(new_cube, top=TABLETOP, selected="Cube")
         self.assertEqual("fail", checks.evaluate(self.steps["add"], add_scene)["result"])
+
+
+class PanelVideo(unittest.TestCase):
+    """M3: the panel names the segment; playback is in the browser."""
+
+    def test_lines(self):
+        self.assertEqual(["動画 0:12〜0:35（ブラウザのレッスン画面で再生できます）"],
+                         navigator.video_lines({"segment": [12.4, 34.2]}))
+        self.assertEqual([], navigator.video_lines({"segment": None}))
+
+    def test_panel_shows_the_segment(self):
+        s = Session()
+        s.apply("load", video_lesson(s0={"start": 3, "end": 9}))
+        s.apply("start")
+        layout = FakeLayout()
+        with patch.object(navigator, "session", s):
+            navigator.draw_lesson(layout, 400)
+        self.assertIn("動画 0:03〜0:09（ブラウザのレッスン画面で再生できます）", layout.sink["labels"])
