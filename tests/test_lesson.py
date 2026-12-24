@@ -1868,3 +1868,146 @@ class CodexM205Review(unittest.TestCase):
         clock.now += 0.3
         watcher.tick()
         self.assertEqual(seq + 1, fresh.feedback_seq)
+
+
+def table_scene(*extra, top=None, mode="OBJECT", selected="Cube"):
+    """The default startup scene with the cube changed into ``top`` (a dict of fields)."""
+    camera = obj("Camera", type="CAMERA", location=(7.36, -6.93, 4.96), dimensions=(0, 0, 0))
+    light = obj("Light", type="LIGHT", location=(4.08, 1.0, 5.9), dimensions=(0, 0, 0))
+    cube = obj("Cube", mesh={"vertices": 8, "faces": 6}, **(top or {}))
+    objects = [cube, camera, light, *extra]
+    for o in objects:
+        o["selected"] = o["name"] == selected
+    return scene(*objects, mode=mode, active=selected)
+
+
+TABLETOP = {"dimensions": (2, 2, 0.1), "location": (0, 0, 1.05)}
+
+
+def table_legs(points):
+    return [obj(f"Leg{i}", location=p, dimensions=(0.1, 0.1, 1), scale=(0.05, 0.05, 0.5),
+                mesh={"vertices": 8, "faces": 6}) for i, p in enumerate(points)]
+
+
+class TableLesson(unittest.TestCase):
+    """M2-06: the table lesson advances on correct work only."""
+
+    def setUp(self):
+        self.s = Session()
+        self.s.apply("load", SAMPLE)
+        self.s.apply("start")
+        self.clock = Clock()
+        self.snapshot = None
+        self.m = monitor_module.Monitor(self.s, lambda: self.snapshot, clock=self.clock)
+
+    def settle(self, snapshot, seconds=1.5):
+        self.snapshot = snapshot
+        end = self.clock.now + seconds
+        while self.clock.now < end:
+            self.m.tick()
+            self.clock.now += 0.1
+        return self.s.status()
+
+    def test_lesson_file_matches_the_schema_and_grades_seven_steps(self):
+        schema = json.loads((ROOT / "lessons" / "schema.json").read_text())
+        data = json.loads(SAMPLE)
+        self.assertTrue(schema_valid(data, schema, schema))
+        graded = [s["id"] for s in data["steps"] if s["validation"]["type"] == "scene"]
+        self.assertEqual(["select", "flatten", "raise", "apply", "add", "leg", "duplicate"], graded)
+
+    def test_correct_work_advances_through_every_graded_step(self):
+        flat = {"dimensions": (2, 2, 0.1), "scale": (1, 1, 0.05)}
+        new_cube = obj("Cube.001", mesh={"vertices": 8, "faces": 6})
+        steps = [
+            table_scene(),                                                      # select
+            table_scene(top=flat),                                              # flatten
+            table_scene(top={**flat, "location": (0, 0, 1.05)}),                # raise
+            table_scene(top=TABLETOP),                                          # apply
+            table_scene(new_cube, top=TABLETOP, selected="Cube.001"),          # add
+            table_scene(*table_legs(CORNERS[:1]), top=TABLETOP),                # leg
+            table_scene(*table_legs(CORNERS), top=TABLETOP),                    # duplicate
+        ]
+        for i, snapshot in enumerate(steps):
+            with self.subTest(step=i):
+                status = self.settle(snapshot)
+                self.assertEqual(list(range(i + 1)), status["done"], status["feedback"])
+                self.assertEqual(list(range(i + 1)), status["auto"])
+        status = self.settle(steps[-1], 5)
+        self.assertEqual(7, status["index"])              # the last check is the learner's own
+        self.assertEqual("running", status["state"])
+        self.assertEqual(list(range(7)), status["done"])
+
+    def go_to(self, step_id):
+        ids = [s["id"] for s in json.loads(SAMPLE)["steps"]]
+        self.s.apply("select", ids.index(step_id))
+
+    def test_three_legs_do_not_advance_and_say_where(self):
+        self.go_to("duplicate")
+        status = self.settle(table_scene(*table_legs(CORNERS[:3]), top=TABLETOP), 5)
+        self.assertNotIn(6, status["done"])
+        feedback = status["feedback"]
+        self.assertEqual("fail", feedback["result"])
+        self.assertEqual("脚を4本、天板の四隅に1本ずつ置いてください", feedback["messages"][0])
+        self.assertTrue(any("3個" in m for m in feedback["messages"]))
+        self.assertTrue(any("(0.85, -0.85, 0.5)" in m for m in feedback["messages"]))
+
+    def test_mistakes_are_explained(self):
+        cases = [
+            ("flatten", table_scene(top={"dimensions": (2, 2, 0.1), "scale": (1, 0.05, 1)}), "スケール"),
+            ("raise", table_scene(top={"dimensions": (2, 2, 0.1), "scale": (1, 1, 0.05),
+                                       "location": (0, 0, 1.5)}), "位置 Z が 1.5（目標: 1.05"),
+            ("apply", table_scene(top={**TABLETOP, "scale": (1, 1, 0.05)}), "スケール Z が 0.05"),
+            ("duplicate", table_scene(*table_legs(CORNERS[:3]),
+                                      obj("Leg3", location=CORNERS[3], dimensions=(0.1, 0.1, 2)),
+                                      top=TABLETOP), "いちばん近い「Leg3」: 寸法 Z が 2"),
+            ("select", table_scene(selected="Camera"), "選択中の「Camera」"),
+        ]
+        for step_id, snapshot, expected in cases:
+            with self.subTest(step=step_id):
+                self.go_to(step_id)
+                status = self.settle(snapshot, 1)
+                messages = " / ".join(status["feedback"]["messages"])
+                self.assertEqual("fail", status["feedback"]["result"])
+                self.assertIn(expected, messages)
+                self.assertEqual([], status["done"])
+
+    def test_edit_mode_is_unknown_and_does_not_advance(self):
+        self.go_to("add")
+        editing = obj("Cube.001", mesh=None)
+        status = self.settle(table_scene(editing, top=TABLETOP, mode="EDIT_MESH", selected="Cube.001"), 3)
+        self.assertEqual("unknown", status["feedback"]["result"])
+        self.assertEqual([], status["done"])
+
+    def test_wrong_target_does_not_pass(self):
+        # The default cube itself moved to the leg spot: no tabletop any more.
+        self.go_to("leg")
+        cube_as_leg = {"dimensions": (0.1, 0.1, 1), "location": tuple(CORNERS[0])}
+        status = self.settle(table_scene(top=cube_as_leg), 3)
+        self.assertEqual("fail", status["feedback"]["result"])
+        self.assertIn("天板", status["feedback"]["messages"][0])
+        self.assertEqual([], status["done"])
+
+    def test_manual_completion_still_works_and_is_marked_manual(self):
+        self.s.apply("complete-step")
+        status = self.s.status()
+        self.assertEqual(([0], []), (status["done"], status["auto"]))
+
+
+class MissExplanation(unittest.TestCase):
+    """M2-06: explanations name the closest object and what differs."""
+
+    def test_closest_object_prefers_the_right_type_and_fewest_differences(self):
+        match = {"type": "MESH", "dimensions": [0.1, 0.1, 1], "location": [0, 0, 0.5]}
+        objects = [obj("Camera", type="CAMERA", dimensions=(0, 0, 0)),
+                   obj("Far", dimensions=(2, 2, 2), location=(5, 5, 5)),
+                   obj("Close", dimensions=(0.1, 0.1, 1), location=(0, 0, 0.7))]
+        self.assertEqual(["いちばん近い「Close」: 位置 Z が 0.7（目標: 0.5 ±0.01）"],
+                         checks.explain_miss(objects, match, True))
+
+    def test_too_many_lists_the_matches(self):
+        check = {"check": "objects", "match": {"type": "MESH"}, "count": 1}
+        result = judge(check, snapshot=scene(obj("A"), obj("B")))
+        self.assertIn("条件に合っているもの: A、B", result["messages"])
+
+    def test_nothing_to_compare(self):
+        self.assertEqual([], checks.explain_miss([], {"type": "MESH"}, True))

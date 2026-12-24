@@ -123,8 +123,9 @@ def outcome(result, messages=()):
 
 
 def failure(check, header, *details):
-    """FAIL with the lesson's own message (if any) in place of the generic header."""
-    return outcome(FAIL, [check.get("message") or header, *details])
+    """FAIL led by the lesson's own message (if any), then what was found."""
+    lead = [check["message"]] if check.get("message") else []
+    return outcome(FAIL, [*lead, header, *details])
 
 
 def _run(check, snapshot):
@@ -376,9 +377,27 @@ objects_at_check.parser = _parse_objects_at
 kind("objects_at", {"match", "locations", "exact"})(objects_at_check)
 
 
+MAX_MISS_DIFFERENCES = 2
+
+
 def explain_miss(objects, match, short):
-    """Extra explanation when too few objects match (refined in M2-06)."""
-    return []
+    """Why the count is off: the closest object and what differs on it when
+    too few match, the matching objects when too many do."""
+    if not short:
+        found, _ = matching(objects, match)
+        return ["条件に合っているもの: " + "、".join(o["name"] for o in found[:6])] if found else []
+    misses = []
+    for obj in objects:
+        diffs, _ = differences(obj, match)
+        # Differing in more than two respects, it is most likely another part
+        # (the tabletop is not a misplaced leg): naming it would mislead.
+        if 0 < len(diffs) <= MAX_MISS_DIFFERENCES:
+            wrong_type = "type" in match and obj.get("type") != match["type"]
+            misses.append((wrong_type, len(diffs), obj["name"], diffs))
+    if not misses:
+        return []
+    _, _, name, diffs = min(misses, key=lambda m: m[:3])
+    return [f"いちばん近い「{name}」: " + "、".join(diffs[:3])]
 
 
 # ---------------------------------------------------------------------------
