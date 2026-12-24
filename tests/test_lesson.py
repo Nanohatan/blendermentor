@@ -298,6 +298,9 @@ def schema_valid(instance, schema, root=None):
         return False
     if "not" in schema and schema_valid(instance, schema["not"], root):
         return False
+    if "if" in schema and schema_valid(instance, schema["if"], root) \
+            and not schema_valid(instance, schema["then"], root):
+        return False
     for sub in schema.get("allOf", ()):
         if "if" in sub:
             if schema_valid(instance, sub["if"], root) and not schema_valid(instance, sub["then"], root):
@@ -351,6 +354,11 @@ STEP_CHANGES = [
         {"check": "selection", "count": 1}, {"check": "selection"},
         {"check": "selection", "match": {"type": "MESH"}, "active": {"dimensions": [2, 2, 2]}},
         {"check": "selection", "active": {}}, {"check": "selection", "count": 1.5},
+        {"check": "objects", "match": {"type": "MESH", "vertices": 8, "faces": 6}, "count": 1},
+        {"check": "objects", "match": {"vertices": 8}, "count": 1},
+        {"check": "objects", "match": {"type": "CAMERA", "faces": 6}, "count": 1},
+        {"check": "objects", "match": {"type": "MESH", "faces": -1}, "count": 1},
+        {"check": "objects", "match": {"type": "MESH", "edges": 12}, "count": 1},
     )),
     {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
     {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
@@ -1297,3 +1305,35 @@ class SelectionAndModeChecks(unittest.TestCase):
         self.assertEqual("fail", judge(check, snapshot=scene(cube, active=None))["result"])
         lamp = obj("Light", type="LIGHT")
         self.assertEqual("fail", judge(check, snapshot=scene(cube, lamp, active="Light"))["result"])
+
+
+class MeshChecks(unittest.TestCase):
+    """M2-04: vertex and face counts; Edit Mode makes them unknown, never a pass."""
+
+    CUBE = {"check": "objects", "match": {"type": "MESH", "vertices": 8, "faces": 6}, "count": 1}
+
+    def test_counts(self):
+        cube = obj(mesh={"vertices": 8, "faces": 6})
+        self.assertEqual("pass", judge(self.CUBE, snapshot=scene(cube))["result"])
+        subdivided = obj(mesh={"vertices": 26, "faces": 24})
+        result = judge(self.CUBE, snapshot=scene(subdivided))
+        self.assertEqual("fail", result["result"])
+
+    def test_edit_mode_is_unknown(self):
+        editing = obj(mesh=None)
+        result = judge(self.CUBE, snapshot=scene(editing, mode="EDIT_MESH"))
+        self.assertEqual("unknown", result["result"])
+        self.assertIn("編集モード", result["messages"][0])
+        selection = {"check": "selection", "count": 1, "match": {"type": "MESH", "faces": 6}}
+        self.assertEqual("unknown", judge(selection, snapshot=scene(dict(editing, selected=True)))["result"])
+        at = {"check": "objects_at", "match": {"type": "MESH", "faces": 6}, "locations": [[0, 0, 0]]}
+        self.assertEqual("unknown", judge(at, snapshot=scene(editing))["result"])
+
+    def test_unknown_does_not_hide_a_certain_failure(self):
+        # One cube is being edited but two others already match: the count is wrong for sure.
+        many = [obj(f"C{i}", mesh={"vertices": 8, "faces": 6}) for i in range(2)] + [obj("E", mesh=None)]
+        self.assertEqual("fail", judge(self.CUBE, snapshot=scene(*many))["result"])
+
+    def test_non_mesh_objects_never_match_counts(self):
+        loose = {"check": "objects", "match": {"faces": 6}, "count": 1}
+        self.assertEqual("fail", judge(loose, snapshot=scene(obj(type="EMPTY")))["result"])

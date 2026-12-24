@@ -380,3 +380,39 @@ def selection_check(data, snapshot):
 
 selection_check.parser = _parse_selection
 kind("selection", {"count", "match", "active"})(selection_check)
+
+
+# ---------------------------------------------------------------------------
+# M2-04 Mesh: vertex and face counts in a matcher. Snapshot objects of type
+# MESH carry "mesh": {"vertices": n, "faces": n}, or "mesh": None while the
+# object is in Edit Mode (its mesh data is stale until Edit Mode is left), so
+# such conditions are UNKNOWN there, never PASS.
+# ---------------------------------------------------------------------------
+
+COUNT_LABELS = {"vertices": "頂点数", "faces": "面数"}
+MATCH_KEYS.update(COUNT_LABELS)
+
+
+def _parse_mesh_counts(data, path):
+    for key in COUNT_LABELS:
+        if key in data:
+            require(is_count(data[key]), f"{path}.{key}")
+    if COUNT_LABELS.keys() & data.keys() and "type" in data:
+        require(data["type"] == "MESH", path + ".type")
+
+
+def _compare_mesh_counts(obj, match):
+    wanted = [key for key in COUNT_LABELS if key in match]
+    if not wanted:
+        return [], False
+    if obj["type"] != "MESH":
+        return ["メッシュではありません"], False
+    mesh = obj.get("mesh")
+    if mesh is None:
+        return [], True
+    return [f"{COUNT_LABELS[key]}が {mesh[key]}（目標: {match[key]}）"
+            for key in wanted if mesh[key] != match[key]], False
+
+
+MATCH_PARSERS.append(_parse_mesh_counts)
+MATCH_TESTS.append(_compare_mesh_counts)

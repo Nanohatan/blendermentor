@@ -85,10 +85,15 @@
         "scale": {"$ref": "#/$defs/vector"},
         "dimensions": {"$ref": "#/$defs/vector"},
         "tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
-        "angle_tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000}
+        "angle_tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+        "vertices": {"$ref": "#/$defs/count"},
+        "faces": {"$ref": "#/$defs/count"}
       },
       "anyOf": [{"required": ["type"]}, {"required": ["location"]}, {"required": ["rotation"]},
-                {"required": ["scale"]}, {"required": ["dimensions"]}]
+                {"required": ["scale"]}, {"required": ["dimensions"]}, {"required": ["vertices"]},
+                {"required": ["faces"]}],
+      "if": {"anyOf": [{"required": ["vertices"]}, {"required": ["faces"]}]},
+      "then": {"properties": {"type": {"const": "MESH"}}}
     },
     "check_objects": {
       "type": "object", "additionalProperties": false, "required": ["check", "match", "count"],
