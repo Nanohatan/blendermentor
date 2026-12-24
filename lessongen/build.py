@@ -13,7 +13,7 @@ import re
 
 from .addon_rules import checks, errors, loader
 from .codex import GenerationError
-from .grounding import unsupported
+from .grounding import uncovered, unsupported
 
 MAX_TEXT = loader.MAX_TEXT
 MAX_LIST = loader.MAX_LIST
@@ -85,6 +85,11 @@ def _validation(raw_checks, evidence, where, warnings):
     if unsaid:
         shown = "、".join(unsaid[:5])
         warnings.append(f"{where}: 字幕で確かめられない内容（{shown}）を含むため手動確認にしました")
+        return manual
+    missing = uncovered(validation["checks"], evidence)
+    if missing:
+        shown = "、".join(missing)
+        warnings.append(f"{where}: 字幕にある{shown}を判定が確かめていないため手動確認にしました")
         return manual
     return validation
 

@@ -290,15 +290,21 @@ class CodexM4Review(unittest.TestCase):
         self.assertFalse(self.kept([check("objects", count=1, match=match(type="CAMERA"))]))
         self.assertFalse(self.kept([check("objects_at", match=match(type="MESH"),
                                           locations=[[0, 0, 0], [1, 0, 0]])]))
-        self.assertTrue(self.kept([check("selection", count=1)]))              # "1つ選んで"
+        # "1つ選んで" backs a count of 1, but the same line also says to scale,
+        # so a selection alone is not enough (Codex final review).
+        self.assertFalse(self.kept([check("selection", count=1)]))
+        only = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\nまず立方体を1つ選びます。\n")
+        self.assertTrue(self.kept([check("selection", count=1)], 1, 9, only))
 
     def test_units_and_signs(self):
         cues = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\n厚さ 5 cm、Z 軸に 90 度回転、マイナス 2 だけ X に動かし、2 個並べます\n")
         self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[5, 5, 5]))], 1, 9, cues))
         self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[0.05, 0.05, 0.05]))], 1, 9, cues))
         self.assertFalse(self.kept([check("objects", count=2, match=match(location=[2, 0, 0]))], 1, 9, cues))
-        self.assertTrue(self.kept([check("objects", count=2, match=match(location=[-2, 0, 0]))], 1, 9, cues))
-        self.assertTrue(self.kept([check("objects", count=2, match=match(rotation=[0, 0, 90]))], 1, 9, cues))
+        moved = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\nマイナス 2 だけ X に動かし、2 個並べます\n")
+        self.assertTrue(self.kept([check("objects", count=2, match=match(location=[-2, 0, 0]))], 1, 9, moved))
+        turned = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\n2 個を Z 軸に 90 度回転します\n")
+        self.assertTrue(self.kept([check("objects", count=2, match=match(rotation=[0, 0, 90]))], 1, 9, turned))
         self.assertFalse(self.kept([check("objects", count=90, match=match(type="MESH"))], 1, 9, cues))
 
     def test_numbers_from_the_next_step_do_not_count(self):
@@ -464,6 +470,42 @@ class CodexM4FinalReview(unittest.TestCase):
                 mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
             with self.assertRaises(GenerationError):
                 write_atomically(folder / "other.json", "MINE")
+
+
+class CodexFinalIntegrationReview(unittest.TestCase):
+    """Codex integration review against custom (11d0add): generated checks that pass untouched scenes."""
+
+    def kept(self, checks, text):
+        cues = subtitles.parse(f"1\n00:00:01,000 --> 00:00:09,000\n{text}\n")
+        answer = {"title": "t", "objectives": [], "steps": [step(1, 1, 9, checks)]}
+        lesson, _ = build(answer, "M4testVideo", "gen", cues)
+        return lesson["steps"][0]["validation"]["type"] == "scene"
+
+    def test_a_check_that_ignores_the_operation_is_manual(self):
+        text = "立方体1個をZ軸に2倍拡大"
+        self.assertFalse(self.kept([check("objects", count=1, match=match(type="MESH"))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(type="MESH", scale=[1, 1, 2]))], text))
+        self.assertFalse(self.kept([check("selection", count=1)], "Tab キーで編集モードに入り、1つ選びます"))
+        self.assertTrue(self.kept([check("selection", count=1), check("mode", mode="EDIT_MESH")],
+                                  "Tab キーで編集モードに入り、1つ選びます"))
+
+    def test_unchanged_axes_are_not_backed_by_one_zero(self):
+        text = "立方体1個をX軸に2移動。Y軸は0のまま"
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[0, 0, 0]))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[2, 0, 0]))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[0, 0, 0]))],
+                                  "立方体1個を原点に移動します"))
+        both = "1個を X に 2、Z に 1 移動します"
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[2, 0, 0]))], both))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[2, 0, 1]))], both))
+
+    def test_sizes_keep_their_axes(self):
+        text = "立方体1個の寸法はX軸2、Y軸3、Z軸1"
+        self.assertFalse(self.kept([check("objects", count=1, match=match(dimensions=[3, 2, 1]))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(dimensions=[2, 3, 1]))], text))
+        row = "板1枚の寸法は 2 × 3 × 0.1 です"
+        self.assertTrue(self.kept([check("objects", count=1, match=match(dimensions=[2, 3, 0.1]))], row))
+        self.assertFalse(self.kept([check("objects", count=1, match=match(dimensions=[3, 2, 0.1]))], row))
 
 
 if __name__ == "__main__":

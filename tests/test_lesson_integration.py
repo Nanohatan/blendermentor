@@ -111,6 +111,18 @@ class GeneratedLessonEndToEnd(unittest.TestCase):
         self.assertEqual((7, [0]), (now["index"], now["auto"][:1]))
         self.assertIn(6, now["auto"])
 
+    def test_a_generated_check_that_ignores_the_operation_never_advances_an_untouched_scene(self):
+        # Codex integration review: "one mesh exists" for a step that says to scale.
+        answer = json.loads(json.dumps(GOOD))
+        answer["steps"][0]["checks"] = [{"check": "objects", "count": 1, "match": {"type": "MESH"}}]
+        lesson, warnings = build(answer, "M4testVideo", "gen", subtitles.parse(SRT.read_bytes()))
+        self.assertEqual({"type": "manual"}, lesson["steps"][0]["validation"])
+        self.assertTrue(any("スケール" in w for w in warnings))
+        call("load", json.dumps(lesson, ensure_ascii=False).encode())
+        call("start")
+        self.blender.work(scene(), 3)                     # the untouched default cube
+        self.assertEqual((0, []), (status()["index"], status()["done"]))
+
     def test_existing_chat_endpoint_still_answers(self):
         code, _, _ = http("POST", "/api/chat", b'{"message": "hi"}')
         self.assertEqual(200, code)

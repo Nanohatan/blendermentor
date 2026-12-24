@@ -56,6 +56,9 @@ OPERATION_WORDS = {
     "dimensions": ("寸法", "大きさ", "サイズ", "厚さ", "厚み", "幅", "高さ", "奥行", "×"),
 }
 NEUTRAL = {"location": 0, "rotation": 0, "scale": 1}
+RESET_WORDS = {"location": ("原点",), "rotation": ("リセット", "元に戻", "初期"),
+               "scale": ("リセット", "元に戻", "初期")}
+SIZE_ROW = re.compile(r"(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)")
 UNIFORM_WORDS = ("全体", "均等", "全方向", "すべての軸", "全ての軸", "uniform")
 # Lines that negate or forbid something back nothing at all ("移動しないで",
 # "入らずに"); "まず" (first) is not a negation.
@@ -129,31 +132,81 @@ def _times_said(value, field, said):
     return sum(n for (v, cls), n in said.items() if abs(v - value) < 1e-9 and cls in FIELD_UNITS[field])
 
 
+def _paired(pairs, axis, value, field):
+    return any(a == axis and abs(v - value) < 1e-9 and cls in FIELD_UNITS[field] for a, v, cls in pairs)
+
+
+def _in_order(values, text):
+    """The three sizes said as a row in this order: "2 × 2 × 0.1"."""
+    return any(all(abs(float(n) - v) < 1e-9 for n, v in zip(m.groups(), values))
+               for m in SIZE_ROW.finditer(text))
+
+
 def _vector(values, field, text, needed):
     """Problems of one vector; the values it needs are added to ``needed``
     (a Counter of (field, value)) so uses across vectors are counted together."""
     label = FIELD_LABELS[field]
-    neutral = NEUTRAL.get(field)
-    changed = [(axis, v) for axis, v in zip(AXES, values) if v != neutral]
-    if not changed:
-        # Nothing changes: only a value said as such backs it (e.g. "回転を 0 度に").
-        needed[(field, values[0])] += 1
-        return []
+    pairs = axis_values(text)
     problems = []
     if field in OPERATION_WORDS and not _mentions(text, OPERATION_WORDS[field]):
         problems.append(f"{label}の操作")
-    uniform = (field in NEUTRAL and len(changed) == 3 and len({v for _, v in changed}) == 1
-               and _mentions(text, UNIFORM_WORDS))
-    if field in NEUTRAL and not uniform:
+    if field == "dimensions":
+        # Sizes keep their axes: "X 2、Y 3" or "2 × 3 × 1" backs [2, 3, 1], not [3, 2, 1].
+        if not (_in_order(values, text) or all(_paired(pairs, a, v, field) for a, v in zip(AXES, values))):
+            problems.append(f"{label}の軸と値")
+        needed.update((field, v) for v in values)
+        return problems
+    neutral = NEUTRAL[field]
+    changed = [(axis, v) for axis, v in zip(AXES, values) if v != neutral]
+    # An axis left unchanged must not be one the video changes:
+    # "X に 2、Z に 1" does not back [2, 0, 0].
+    for axis, v in zip(AXES, values):
+        if v == neutral and any(a == axis and abs(said - neutral) > 1e-9 and cls in FIELD_UNITS[field]
+                                for a, said, cls in pairs):
+            problems.append(f"{label}の{axis.upper()}軸")
+    if not changed:
+        # All axes unchanged: only a reset said as such ("原点に", "回転をリセット",
+        # or each axis with its neutral value) backs it, not one axis "は0のまま".
+        if not (all(_paired(pairs, a, neutral, field) for a in AXES) or _mentions(text, RESET_WORDS[field])):
+            problems.append(f"{label} {neutral:g}（すべての軸）")
+        return problems
+    uniform = len(changed) == 3 and len({v for _, v in changed}) == 1 and _mentions(text, UNIFORM_WORDS)
+    if not uniform:
         # Each changed value must be said for its own axis:
         # "X に 2、Y に 3" backs [2, 3, 0], not [3, 2, 0].
-        pairs = axis_values(text)
         for axis, value in changed:
-            if not any(a == axis and abs(v - value) < 1e-9 and cls in FIELD_UNITS[field]
-                       for a, v, cls in pairs):
+            if not _paired(pairs, axis, value, field):
                 problems.append(f"{label}の{axis.upper()}軸と値 {value:g}")
     for _, value in ([changed[0]] if uniform else changed):
         needed[(field, value)] += 1
+    return problems
+
+
+# What a check must look at when the step's lines name an operation or a mode.
+COVERS = {"location": {"location", "locations"}, "rotation": {"rotation"},
+          "scale": {"scale", "dimensions"}, "dimensions": {"dimensions", "scale"}}
+
+
+def uncovered(checks, cues):
+    """What the step's lines ask for that its ``checks`` do not look at.
+
+    A check that only asks "is there one mesh" passes before the learner
+    has done anything; when the video says to move, rotate, scale or size
+    something, or names a mode, the checks must include it."""
+    lines = [line for line in map(normalize, cues) if not NEGATION.search(line)]
+    text = "\n".join(lines)
+    looked = set()
+    for check in checks:
+        for key in ("match", "active"):
+            looked |= set(check.get(key) or {})
+        if check.get("locations"):
+            looked.add("locations")
+        if check["check"] == "mode":
+            looked.add("mode")
+    problems = [f"{FIELD_LABELS[op]}の操作" for op, words in OPERATION_WORDS.items()
+                if _mentions(text, words) and not looked & COVERS[op]]
+    if "mode" not in looked and any(_named(lines, words) for words in MODE_WORDS.values()):
+        problems.append("モード")
     return problems
 
 
