@@ -8,6 +8,10 @@ import json
 import math
 from gpu_extras.batch import batch_for_shader
 
+# Target maps live in a bpy-free module so the lesson loader validates
+# highlight data against exactly the same names.
+from .highlight_targets import SPACE_CLASS_MAP, REGION_TARGET_MAP, INJECTABLE_CLASS_MAP
+
 # ---------------------------------------------------------------------------
 # Module state
 # ---------------------------------------------------------------------------
@@ -21,60 +25,11 @@ _redraw_timer = None          # bpy.app.timers handle
 _active_panel_id = None
 _panel_prepend_fn = None
 
+# Who started the visible highlight: None for the chat steps (all existing
+# callers), "lesson" for lesson steps. Lets one feature clear only its own.
+_highlight_owner = None
+
 # (Properties tab coordinate lookup removed — now uses dynamic region highlight)
-
-# Known Blender space type → Python class name
-SPACE_CLASS_MAP = {
-    'VIEW_3D':           'SpaceView3D',
-    'PROPERTIES':        'SpaceProperties',
-    'OUTLINER':          'SpaceOutliner',
-    'NODE_EDITOR':       'SpaceNodeEditor',
-    'DOPESHEET_EDITOR':  'SpaceDopeSheetEditor',
-    'GRAPH_EDITOR':      'SpaceGraphEditor',
-    'IMAGE_EDITOR':      'SpaceImageEditor',
-    'SEQUENCE_EDITOR':   'SpaceSequenceEditor',
-    'TEXT_EDITOR':       'SpaceTextEditor',
-    'TIMELINE':          'SpaceDopeSheetEditor',
-}
-
-# Region within an editor → Blender region type string
-REGION_TARGET_MAP = {
-    "header":       "HEADER",
-    "toolbar":      "TOOLS",
-    "tool_header":  "TOOL_HEADER",
-    "sidebar":      "UI",
-    "n_panel":      "UI",
-}
-
-# Injectable class map — panels, headers, and menus that support prepend/append
-# The key is the target name used in AI highlight responses.
-INJECTABLE_CLASS_MAP = {
-    # --- Panels (Properties editor) ---
-    "modifier_add_button":    "DATA_PT_modifiers",
-    "material_slots":         "MATERIAL_PT_context_material",
-    "render_settings":        "RENDER_PT_render",
-    "output_settings":        "OUTPUT_PT_output",
-    "transform_panel":        "OBJECT_PT_transform",
-
-    # --- Headers ---
-    "view3d_header":          "VIEW3D_HT_header",
-    "properties_header":      "PROPERTIES_HT_header",
-    "outliner_header":        "OUTLINER_HT_header",
-
-    # --- Menus (3D Viewport) ---
-    "add_menu":               "VIEW3D_MT_add",
-    "mesh_add_menu":          "VIEW3D_MT_mesh_add",
-    "curve_add_menu":         "VIEW3D_MT_curve_add",
-    "surface_add_menu":       "VIEW3D_MT_surface_add",
-    "light_add_menu":         "VIEW3D_MT_light_add",
-    "object_menu":            "VIEW3D_MT_object",
-    "select_menu":            "VIEW3D_MT_select_object",
-    "view_menu":              "VIEW3D_MT_view",
-
-    # --- Menus (Node/Shader Editor) ---
-    "shader_add_menu":        "NODE_MT_add",
-}
-
 
 # ---------------------------------------------------------------------------
 # Redraw timer — keeps the pulsing animation alive
@@ -230,18 +185,20 @@ def _clear_panel_highlight():
 # Public API
 # ---------------------------------------------------------------------------
 
-def trigger_highlight(highlight_data, context=None):
+def trigger_highlight(highlight_data, context=None, owner=None):
     """
     Activate a highlight based on the structured highlight dict.
 
     highlight_data: { "level": str, "space": str, "target": str } or None
+    owner: label of the caller, see clear_highlight_owned_by()
     """
     clear_all_highlights()
 
     if not highlight_data:
         return
 
-    global _highlight_start_time, _highlight_handlers
+    global _highlight_start_time, _highlight_handlers, _highlight_owner
+    _highlight_owner = owner
     _highlight_start_time = time.time()
 
     level = highlight_data.get("level", "area")
@@ -314,9 +271,16 @@ def trigger_highlight(highlight_data, context=None):
     _start_redraw_timer()
 
 
+def clear_highlight_owned_by(owner):
+    """Clear the visible highlight only if `owner` started it."""
+    if owner is not None and _highlight_owner == owner:
+        clear_all_highlights()
+
+
 def clear_all_highlights():
     """Remove all active GPU handlers and panel patches."""
-    global _highlight_handlers
+    global _highlight_handlers, _highlight_owner
+    _highlight_owner = None
 
     _stop_redraw_timer()
 

@@ -1,0 +1,24 @@
+#lesson { overflow:auto; padding:clamp(16px,4vw,48px); line-height:1.8; overflow-wrap:anywhere; }
+#lesson > * { display:block; max-width:720px; margin:auto; }
+#lessonToggle, #lesson button, #lesson select {
+  background:#303844; color:#f4f7fb; border:1px solid #536070; border-radius:7px;
+  font:inherit; padding:7px 12px; margin:4px 6px 4px 0; cursor:pointer; max-width:100%;
+}
+#lesson button:hover, #lessonToggle:hover { border-color:#8bcef9; }
+#lesson button.primary, #lessonToggle[aria-expanded=true] { background:#91d4ff; color:#12202d; }
+#lesson article > * { margin-top:14px; }
+#lesson progress { display:block; width:100%; accent-color:#91d4ff; }
+#lesson code { display:block; color:#91d4ff; }
+#lessonError { color:#ffa399; }
+#lesson:not([hidden]) ~ .workspace { display:none !important; }
+#lessonConnection { color:#c8d2de; }
+#lesson[aria-busy=true] #lessonBody { opacity:.7; }
+
+#lesson .lessonCheck { border-left: 3px solid #4caf50; padding: 4px 8px; margin: 8px 0; }
+#lesson .lessonCheck[data-result="fail"] { border-left-color: #e0a030; }
+#lesson .lessonCheck[data-result="unknown"] { border-left-color: #888; }
+#lesson .lessonCheck p { margin: 2px 0; }
+
+#lessonVideo iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; margin-top: 8px; }
+#lessonVideo .lessonNote { font-size: 0.85em; opacity: 0.8; }
+#lessonVideo a { margin-left: 8px; }

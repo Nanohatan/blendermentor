@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "table_basics",
+  "title": "立方体からテーブルを作る",
+  "difficulty": "beginner",
+  "objectives": [
+    "標準の新規シーンで、軸を指定して立方体を変形し、脚を複製して配置します。",
+    "3Dカーソルは原点に置き、オブジェクトモードで始めます。操作が条件を満たすと自動で次のステップへ進みます。最後の確認は自分で行い、完了ボタンを押してください。"
+  ],
+  "steps": [
+    {
+      "id": "select", "title": "天板の準備",
+      "instruction": "3Dビューポートで中央の立方体だけを選択してください。",
+      "highlight": {"level":"area","space":"VIEW_3D"},
+      "hints": ["アウトライナーの Cube をクリックしても選択できます。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "selection", "count": 1, "match": {"type": "MESH", "dimensions": [2, 2, 2], "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "message": "原点にある立方体だけを選択した状態にしてください"}]}
+    },
+    {
+      "id": "flatten", "title": "天板を薄くする",
+      "instruction": "立方体をZ軸方向に0.05倍します。",
+      "shortcut": ["S","Z","0.05","Enter"],
+      "explanation": "元の高さが2なので、天板の厚みは0.1になります。",
+      "hints": ["マウスを3Dビューポートに戻してからキーを押します。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "rotation": [0, 0, 0], "location": [0, 0, 0], "scale": [1, 1, 0.05], "vertices": 8, "faces": 6}, "count": 1, "message": "Z方向だけ0.05倍にした立方体（高さ0.1）が原点に1つ必要です（S → Z → 0.05）"}]}
+    },
+    {
+      "id": "raise", "title": "天板を持ち上げる",
+      "instruction": "Z軸方向に1.05移動してください。",
+      "shortcut": ["G","Z","1.05","Enter"],
+      "explanation": "天板の下面が高さ1に来ます。",
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "rotation": [0, 0, 0], "location": [0, 0, 1.05], "vertices": 8, "faces": 6}, "count": 1, "message": "薄くした立方体が高さ1.05に1つ必要です（G → Z → 1.05）"}]}
+    },
+    {
+      "id": "apply", "title": "スケールを適用する",
+      "instruction": "適用メニューでスケールを選びます。",
+      "shortcut": ["Ctrl+A","スケール"],
+      "hints": ["Nキーでサイドバーを開き、寸法はそのままでスケールが全軸1になったことを確認します。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "location": [0, 0, 1.05], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "count": 1, "message": "天板（2×2×0.1、高さ1.05、スケール適用済み）が1枚必要です"}]}
+    },
+    {
+      "id": "add", "title": "脚の材料を追加する",
+      "instruction": "原点に新しい立方体を追加します。",
+      "shortcut": ["Shift+A","メッシュ","立方体"],
+      "hints": ["追加直後は天板と重なって見えます。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "location": [0, 0, 1.05], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "count": 1, "message": "天板（2×2×0.1、高さ1.05、スケール適用済み）が1枚必要です"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 2], "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "count": 1, "message": "原点の新しい立方体（2×2×2）はちょうど1個必要です"}, {"check": "selection", "count": 1, "match": {"type": "MESH", "dimensions": [2, 2, 2], "location": [0, 0, 0]}, "message": "追加した立方体だけを選択した状態にしてください（次の手順で変形します）"}]}
+    },
+    {
+      "id": "leg", "title": "1本目の脚を作る",
+      "instruction": "全体を0.05倍し、次にZ方向だけ10倍します。GでXに0.85、Yに0.85、Zに0.5ずつ移動します。",
+      "shortcut": ["S 0.05 Enter","S Z 10 Enter","G X 0.85 Enter","G Y 0.85 Enter","G Z 0.5 Enter"],
+      "hints": ["寸法は0.1 × 0.1 × 1です。脚の上端が天板の下面に接します。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "location": [0, 0, 1.05], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "count": 1, "message": "天板（2×2×0.1、高さ1.05、スケール適用済み）が1枚必要です"}, {"check": "objects_at", "match": {"type": "MESH", "dimensions": [0.1, 0.1, 1], "rotation": [0, 0, 0], "vertices": 8, "faces": 6}, "locations": [[0.85, 0.85, 0.5]], "message": "脚（0.1×0.1×1）は位置 (0.85, 0.85, 0.5) に1本だけ必要です"}, {"check": "selection", "count": 1, "match": {"type": "MESH", "dimensions": [0.1, 0.1, 1], "location": [0.85, 0.85, 0.5]}, "message": "作った脚だけを選択した状態にしてください（次の手順で複製します）"}]}
+    },
+    {
+      "id": "duplicate", "title": "残りの脚を複製する",
+      "instruction": "選択中の脚を複製してX方向に−1.7移動します。新しい脚からY方向に−1.7、最後にX方向に1.7と、複製と移動を繰り返します。",
+      "shortcut": ["Shift+D X -1.7 Enter","Shift+D Y -1.7 Enter","Shift+D X 1.7 Enter"],
+      "hints": ["複製するたびに、新しい脚だけが選択されます。"],
+      "validation": {"type": "scene", "checks": [{"check": "mode", "mode": "OBJECT", "message": "Tabキーでオブジェクトモードに戻ってください"}, {"check": "objects", "match": {"type": "MESH", "dimensions": [2, 2, 0.1], "location": [0, 0, 1.05], "rotation": [0, 0, 0], "scale": [1, 1, 1], "vertices": 8, "faces": 6}, "count": 1, "message": "天板（2×2×0.1、高さ1.05、スケール適用済み）が1枚必要です"}, {"check": "objects_at", "match": {"type": "MESH", "dimensions": [0.1, 0.1, 1], "rotation": [0, 0, 0], "vertices": 8, "faces": 6}, "locations": [[0.85, 0.85, 0.5], [-0.85, 0.85, 0.5], [-0.85, -0.85, 0.5], [0.85, -0.85, 0.5]], "message": "脚は天板の四隅に1本ずつ、合わせて4本必要です"}]}
+    },
+    {
+      "id": "inspect", "title": "完成形を確認する",
+      "instruction": "視点を回して下からも眺め、天板の四隅に脚が1本ずつあり、床から浮いていないことを確認します。",
+      "hints": ["各脚の中心はXとYがそれぞれ±0.85、Zが0.5です。"],
+      "validation": {"type": "manual"}
+    }
+  ]
+}

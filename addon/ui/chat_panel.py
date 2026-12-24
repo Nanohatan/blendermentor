@@ -1299,6 +1299,9 @@ def _activate_step(scene, index):
 # Panels
 # ---------------------------------------------------------------------------
 
+from ..lesson.navigator import BLENDERMENTOR_OT_lesson, draw_lesson
+
+
 class BLENDERMENTOR_PT_chat(bpy.types.Panel):
     bl_label = ""
     bl_idname = "BLENDERMENTOR_PT_chat"
@@ -1339,6 +1342,7 @@ class BLENDERMENTOR_PT_chat(bpy.types.Panel):
         # 1. Connection Banner / Start BlenderMentor Button
         # -------------------------------------------------------------
         from ..server import is_companion_connected
+        draw_lesson(layout, char_width)
         connected = is_companion_connected(timeout=10.0)
 
         if not connected:
@@ -1630,6 +1634,7 @@ def _calc_char_width(context):
 # ---------------------------------------------------------------------------
 
 _classes = (
+    BLENDERMENTOR_OT_lesson,
     BLENDERMENTOR_OT_send_message,
     BLENDERMENTOR_OT_stop_processing,
     BLENDERMENTOR_OT_clear_chat,
