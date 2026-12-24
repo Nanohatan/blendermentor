@@ -1874,7 +1874,7 @@ def table_scene(*extra, top=None, mode="OBJECT", selected="Cube"):
     """The default startup scene with the cube changed into ``top`` (a dict of fields)."""
     camera = obj("Camera", type="CAMERA", location=(7.36, -6.93, 4.96), dimensions=(0, 0, 0))
     light = obj("Light", type="LIGHT", location=(4.08, 1.0, 5.9), dimensions=(0, 0, 0))
-    cube = obj("Cube", mesh={"vertices": 8, "faces": 6}, **(top or {}))
+    cube = obj("Cube", **{"mesh": {"vertices": 8, "faces": 6}, **(top or {})})
     objects = [cube, camera, light, *extra]
     for o in objects:
         o["selected"] = o["name"] == selected
@@ -1947,7 +1947,7 @@ class TableLesson(unittest.TestCase):
         self.assertNotIn(6, status["done"])
         feedback = status["feedback"]
         self.assertEqual("fail", feedback["result"])
-        self.assertEqual("脚を4本、天板の四隅に1本ずつ置いてください", feedback["messages"][0])
+        self.assertEqual("脚は天板の四隅に1本ずつ、合わせて4本必要です", feedback["messages"][0])
         self.assertTrue(any("3個" in m for m in feedback["messages"]))
         self.assertTrue(any("(0.85, -0.85, 0.5)" in m for m in feedback["messages"]))
 
@@ -1971,10 +1971,21 @@ class TableLesson(unittest.TestCase):
                 self.assertIn(expected, messages)
                 self.assertEqual([], status["done"])
 
-    def test_edit_mode_is_unknown_and_does_not_advance(self):
+    def test_edit_mode_and_unfinished_operations_do_not_advance(self):
         self.go_to("add")
         editing = obj("Cube.001", mesh=None)
         status = self.settle(table_scene(editing, top=TABLETOP, mode="EDIT_MESH", selected="Cube.001"), 3)
+        self.assertEqual("fail", status["feedback"]["result"])        # told to leave Edit Mode
+        self.assertIn("Tabキーでオブジェクトモードに戻ってください", status["feedback"]["messages"])
+        self.assertEqual([], status["done"])
+        new_cube = obj("Cube.001", mesh={"vertices": 8, "faces": 6})
+        dragging = dict(table_scene(new_cube, top=TABLETOP), busy=True)
+        status = self.settle(dragging, 3)
+        self.assertEqual("unknown", status["feedback"]["result"])     # mid-operation: cannot judge
+        self.assertEqual([], status["done"])
+        # A linked duplicate edited elsewhere: the mesh cannot be read, so not judged as done.
+        unread = obj("Cube.001", mesh=None)
+        status = self.settle(table_scene(unread, top=TABLETOP), 3)
         self.assertEqual("unknown", status["feedback"]["result"])
         self.assertEqual([], status["done"])
 
@@ -2011,3 +2022,48 @@ class MissExplanation(unittest.TestCase):
 
     def test_nothing_to_compare(self):
         self.assertEqual([], checks.explain_miss([], {"type": "MESH"}, True))
+
+
+class CodexM206Review(unittest.TestCase):
+    """Codex review of M2-06 (fd74df0): the table lesson's own conditions."""
+
+    def setUp(self):
+        self.steps = {s["id"]: s["validation"] for s in json.loads(SAMPLE)["steps"]}
+
+    def judge_step(self, step_id, snapshot):
+        return checks.evaluate(self.steps[step_id], snapshot)
+
+    def test_a_leg_on_its_side_or_a_tilted_top_fails(self):
+        fallen = table_legs(CORNERS)
+        fallen[2]["rotation"] = [90, 0, 0]
+        self.assertEqual("fail", self.judge_step("duplicate", table_scene(*fallen, top=TABLETOP))["result"])
+        tilted = {**TABLETOP, "rotation": (5, 0, 0)}
+        self.assertEqual("fail", self.judge_step("duplicate", table_scene(*table_legs(CORNERS), top=tilted))["result"])
+        self.assertEqual("pass", self.judge_step("duplicate", table_scene(*table_legs(CORNERS), top=TABLETOP))["result"])
+
+    def test_selecting_another_cube_fails(self):
+        moved = obj("Cube.001", location=(3, 0, 0), mesh={"vertices": 8, "faces": 6})
+        result = self.judge_step("select", table_scene(moved, selected="Cube.001"))
+        self.assertEqual("fail", result["result"])
+        beveled = table_scene(top={"mesh": {"vertices": 24, "faces": 26}})
+        self.assertEqual("fail", self.judge_step("select", beveled)["result"])
+
+    def test_edit_mode_never_passes_a_leg_step(self):
+        editing = table_legs(CORNERS)
+        editing[0]["mesh"] = None
+        snapshot = table_scene(*editing, top=TABLETOP, mode="EDIT_MESH")
+        self.assertEqual("fail", self.judge_step("duplicate", snapshot)["result"])
+        self.assertEqual("unknown", self.judge_step("duplicate", dict(snapshot, mode="OBJECT"))["result"])
+
+    def test_a_finished_tabletop_is_not_offered_as_the_missing_cube(self):
+        result = self.judge_step("add", table_scene(top=TABLETOP))
+        self.assertEqual("fail", result["result"])
+        self.assertFalse(any("「Cube」" in m for m in result["messages"]), result["messages"])
+
+    def test_too_many_cubes_does_not_ask_for_another(self):
+        extra = [obj(f"Cube.00{i}", mesh={"vertices": 8, "faces": 6}) for i in (1, 2)]
+        result = self.judge_step("add", table_scene(*extra, top=TABLETOP))
+        text = " / ".join(result["messages"])
+        self.assertNotIn("追加してください", text)
+        self.assertIn("ちょうど1個", text)
+        self.assertIn("条件に合っているもの: Cube.001、Cube.002", text)

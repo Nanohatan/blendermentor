@@ -140,6 +140,23 @@ def _run(check, snapshot):
     return result
 
 
+CLAIMING_KINDS = ("objects", "objects_at")
+
+
+def _claimed(check_list, current, snapshot):
+    """Names of objects that already satisfy another check of the step.
+
+    They are the other part (a finished tabletop while a leg cube is
+    missing), so explanations must not offer them as near misses.
+    """
+    names = set()
+    for other in check_list:
+        if other is not current and other.get("check") in CLAIMING_KINDS:
+            found, _ = matching(snapshot.get("objects", ()), other["match"])
+            names.update(o.get("name") for o in found)
+    return names
+
+
 def evaluate(validation, snapshot):
     """Judge ``snapshot`` against an automatic validation.
 
@@ -150,7 +167,8 @@ def evaluate(validation, snapshot):
         return outcome(UNKNOWN, ["シーンを読み取れませんでした"])
     if snapshot.get("busy"):
         return outcome(UNKNOWN, ["操作の途中は判定しません。操作を確定してください"])
-    results = [_run(c, snapshot) for c in validation["checks"]]
+    results = [_run(c, dict(snapshot, claimed=_claimed(validation["checks"], c, snapshot)))
+               for c in validation["checks"]]
     if results and all(r["result"] == PASS for r in results):
         return outcome(PASS)
     worst = FAIL if any(r["result"] == FAIL for r in results) else UNKNOWN
@@ -286,7 +304,8 @@ def objects_check(data, snapshot):
     if unknown and len(found) <= wanted <= len(found) + len(unknown):
         return outcome(UNKNOWN, [UNKNOWN_SHAPE])
     return failure(data, f"条件に合うオブジェクトが{len(found)}個です（必要: {wanted}個）",
-                   *explain_miss(snapshot["objects"], data["match"], len(found) < wanted))
+                   *explain_miss(snapshot["objects"], data["match"], len(found) < wanted,
+                                 snapshot.get("claimed", ())))
 
 
 objects_check.parser = _parse_objects
@@ -352,7 +371,8 @@ def objects_at_check(data, snapshot):
     messages = []
     if exact and not len(found) <= len(locations) <= len(found) + len(unsure):
         messages.append(f"条件に合うオブジェクトが{len(found)}個です（必要: {len(locations)}個）")
-        messages.extend(explain_miss(snapshot["objects"], match, len(found) < len(locations)))
+        messages.extend(explain_miss(snapshot["objects"], match, len(found) < len(locations),
+                                     snapshot.get("claimed", ())))
     missing = assign(locations, found + unsure, tol)   # most favourable placement
     if missing:
         spots = "、".join("(" + ", ".join(fmt(v, tol) for v in p) + ")" for p in missing[:4])
@@ -380,7 +400,7 @@ kind("objects_at", {"match", "locations", "exact"})(objects_at_check)
 MAX_MISS_DIFFERENCES = 2
 
 
-def explain_miss(objects, match, short):
+def explain_miss(objects, match, short, claimed=()):
     """Why the count is off: the closest object and what differs on it when
     too few match, the matching objects when too many do."""
     if not short:
@@ -388,6 +408,8 @@ def explain_miss(objects, match, short):
         return ["条件に合っているもの: " + "、".join(o["name"] for o in found[:6])] if found else []
     misses = []
     for obj in objects:
+        if obj.get("name") in claimed:
+            continue
         diffs, _ = differences(obj, match)
         # Differing in more than two respects, it is most likely another part
         # (the tabletop is not a misplaced leg): naming it would mislead.
