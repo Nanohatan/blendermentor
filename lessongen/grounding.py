@@ -56,8 +56,10 @@ OPERATION_WORDS = {
     "dimensions": ("寸法", "大きさ", "サイズ", "厚さ", "厚み", "幅", "高さ", "奥行", "×"),
 }
 NEUTRAL = {"location": 0, "rotation": 0, "scale": 1}
-RESET_WORDS = {"location": ("原点",), "rotation": ("リセット", "元に戻", "初期"),
-               "scale": ("リセット", "元に戻", "初期")}
+# A reset said as the destination: "原点に戻す", not "原点から上に".
+RESET_WORDS = {"location": re.compile(r"原点\s*(?:に|へ|まで)"),
+               "rotation": re.compile(r"リセット|元に戻|初期の?(?:状態|値)に"),
+               "scale": re.compile(r"リセット|元に戻|初期の?(?:状態|値)に")}
 SIZE_ROW = re.compile(r"(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)")
 UNIFORM_WORDS = ("全体", "均等", "全方向", "すべての軸", "全ての軸", "uniform")
 # Lines that negate or forbid something back nothing at all ("移動しないで",
@@ -132,6 +134,16 @@ def _times_said(value, field, said):
     return sum(n for (v, cls), n in said.items() if abs(v - value) < 1e-9 and cls in FIELD_UNITS[field])
 
 
+def about(text, field):
+    """The sentences of ``text`` that talk about ``field``'s operation and no
+    other one: in "寸法は X に 2。位置は X に 3 移動" the 3 is a move, not a
+    size, and a sentence naming both backs neither."""
+    others = [words for op, words in OPERATION_WORDS.items() if op != field]
+    return "\n".join(sentence for sentence in SENTENCE.split(text)
+                     if _mentions(sentence, OPERATION_WORDS[field])
+                     and not any(_mentions(sentence, words) for words in others))
+
+
 def _paired(pairs, axis, value, field):
     return any(a == axis and abs(v - value) < 1e-9 and cls in FIELD_UNITS[field] for a, v, cls in pairs)
 
@@ -146,6 +158,7 @@ def _vector(values, field, text, needed):
     """Problems of one vector; the values it needs are added to ``needed``
     (a Counter of (field, value)) so uses across vectors are counted together."""
     label = FIELD_LABELS[field]
+    text = about(text, field)   # a size is never backed by what is said about a move
     pairs = axis_values(text)
     problems = []
     if field in OPERATION_WORDS and not _mentions(text, OPERATION_WORDS[field]):
@@ -167,7 +180,7 @@ def _vector(values, field, text, needed):
     if not changed:
         # All axes unchanged: only a reset said as such ("原点に", "回転をリセット",
         # or each axis with its neutral value) backs it, not one axis "は0のまま".
-        if not (all(_paired(pairs, a, neutral, field) for a in AXES) or _mentions(text, RESET_WORDS[field])):
+        if not (all(_paired(pairs, a, neutral, field) for a in AXES) or RESET_WORDS[field].search(text)):
             problems.append(f"{label} {neutral:g}（すべての軸）")
         return problems
     uniform = len(changed) == 3 and len({v for _, v in changed}) == 1 and _mentions(text, UNIFORM_WORDS)
@@ -193,8 +206,16 @@ def uncovered(checks, cues):
     A check that only asks "is there one mesh" passes before the learner
     has done anything; when the video says to move, rotate, scale or size
     something, or names a mode, the checks must include it."""
-    lines = [line for line in map(normalize, cues) if not NEGATION.search(line)]
+    every = [normalize(c) for c in cues]
+    lines = [line for line in every if not NEGATION.search(line)]
     text = "\n".join(lines)
+    problems = []
+    # A negating line that names an operation or a mode may hide an instruction
+    # ("削除しないで Z に 2 移動"): its words are not read, so the step is manual.
+    if any(NEGATION.search(line) and (any(_mentions(line, w) for w in OPERATION_WORDS.values())
+                                       or any(_mentions(line, w) for w in MODE_WORDS.values()))
+           for line in every):
+        problems.append("打ち消しを含む指示")
     looked = set()
     for check in checks:
         for key in ("match", "active"):
@@ -203,8 +224,19 @@ def uncovered(checks, cues):
             looked.add("locations")
         if check["check"] == "mode":
             looked.add("mode")
-    problems = [f"{FIELD_LABELS[op]}の操作" for op, words in OPERATION_WORDS.items()
-                if _mentions(text, words) and not looked & COVERS[op]]
+    problems += [f"{FIELD_LABELS[op]}の操作" for op, words in OPERATION_WORDS.items()
+                 if _mentions(text, words) and not looked & COVERS[op]]
+    # Sizes stand for a scaling only when said after it, as its result
+    # ("S、Z で 0.05。…寸法は 2 × 2 × 0.1"), not the size before it.
+    if _mentions(text, OPERATION_WORDS["scale"]) and "scale" not in looked and "dimensions" in looked:
+        sentences = SENTENCE.split(text)
+        last = max(i for i, sentence in enumerate(sentences) if _mentions(sentence, OPERATION_WORDS["scale"]))
+        after = "\n".join(sentences[last + 1:])
+        for check in checks:
+            for key in ("match", "active"):
+                size = (check.get(key) or {}).get("dimensions")
+                if size and _vector(size, "dimensions", after, Counter()):
+                    problems.append("拡大縮小の結果")
     if "mode" not in looked and any(_named(lines, words) for words in MODE_WORDS.values()):
         problems.append("モード")
     return problems
@@ -246,5 +278,5 @@ def unsupported(check, cues):
     for point in points:
         problems += _vector(point, "location", text, needed)
     problems += [f"{FIELD_LABELS[field]} {value:g}" for (field, value), n in needed.items()
-                 if _times_said(value, field, said) < n]
+                 if _times_said(value, field, tokens(about(text, field))) < n]
     return problems

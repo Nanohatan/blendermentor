@@ -508,5 +508,37 @@ class CodexFinalIntegrationReview(unittest.TestCase):
         self.assertFalse(self.kept([check("objects", count=1, match=match(dimensions=[3, 2, 0.1]))], row))
 
 
+class CodexFinalIntegrationReReview(unittest.TestCase):
+    """Codex integration re-review (6ea2106): sizes before a scaling, negated lines, "原点から", mixed operations."""
+
+    def kept(self, checks, *lines):
+        srt = "".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i + 1},000\n{line}\n\n" for i, line in enumerate(lines, 1))
+        answer = {"title": "t", "objectives": [], "steps": [step(1, 1, len(lines) + 1, checks)]}
+        lesson, _ = build(answer, "M4testVideo", "gen", subtitles.parse(srt))
+        return lesson["steps"][0]["validation"]["type"] == "scene"
+
+    def test_a_size_said_before_the_scaling_does_not_stand_for_it(self):
+        before = check("objects", count=1, match=match(type="MESH", dimensions=[2, 2, 2]))
+        self.assertFalse(self.kept([before], "立方体1個の寸法は2×2×2。Z方向に0.05倍します。"))
+        after = check("objects", count=1, match=match(type="MESH", dimensions=[2, 2, 0.1]))
+        self.assertTrue(self.kept([after], "立方体1個を S キー、Z キーで 0.05 倍にします。", "これで寸法は 2 × 2 × 0.1 です。"))
+
+    def test_a_negating_line_with_an_operation_is_manual(self):
+        mesh = check("objects", count=1, match=match(type="MESH"))
+        self.assertTrue(self.kept([mesh], "立方体1個を選択。", "ほかのものは削除しないでください。"))
+        self.assertFalse(self.kept([mesh], "立方体1個を選択。", "削除しないでZに2移動します。"))
+
+    def test_from_the_origin_is_not_a_reset(self):
+        origin = check("objects", count=1, match=match(location=[0, 0, 0]))
+        self.assertFalse(self.kept([origin], "立方体1個を原点から上に2移動します。"))
+        self.assertTrue(self.kept([origin], "立方体1個を原点に移動します。"))
+
+    def test_sizes_are_not_backed_by_what_is_said_about_a_move(self):
+        both = check("objects", count=1, match=match(dimensions=[3, 2, 1], location=[3, 2, 1]))
+        self.assertFalse(self.kept([both], "立方体1個の寸法はXに2、Yに3、Zに1。位置はXに3、Yに2、Zに1移動。"))
+        right = check("objects", count=1, match=match(dimensions=[2, 3, 1], location=[3, 2, 1]))
+        self.assertTrue(self.kept([right], "立方体1個の寸法はXに2、Yに3、Zに1。位置はXに3、Yに2、Zに1移動。"))
+
+
 if __name__ == "__main__":
     unittest.main()
