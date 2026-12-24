@@ -55,7 +55,21 @@
                                    "items": {"$ref": "#/$defs/check"}}}}
       ]
     },
-    "check": {"oneOf": [{"$ref": "#/$defs/check_objects"}, {"$ref": "#/$defs/check_objects_at"}]},
+    "check": {"oneOf": [{"$ref": "#/$defs/check_objects"}, {"$ref": "#/$defs/check_objects_at"},
+                        {"$ref": "#/$defs/check_mode"}, {"$ref": "#/$defs/check_selection"}]},
+    "check_mode": {
+      "type": "object", "additionalProperties": false, "required": ["check", "mode"],
+      "properties": {"check": {"const": "mode"}, "message": {"$ref": "#/$defs/text"},
+                     "mode": {"enum": ["OBJECT", "EDIT_MESH", "SCULPT", "PAINT_VERTEX",
+                                       "PAINT_WEIGHT", "PAINT_TEXTURE"]}}
+    },
+    "check_selection": {
+      "type": "object", "additionalProperties": false, "required": ["check"],
+      "properties": {"check": {"const": "selection"}, "message": {"$ref": "#/$defs/text"},
+                     "count": {"$ref": "#/$defs/count"}, "match": {"$ref": "#/$defs/match"},
+                     "active": {"$ref": "#/$defs/match"}},
+      "anyOf": [{"required": ["count"]}, {"required": ["match"]}, {"required": ["active"]}]
+    },
     "number": {"type": "number", "minimum": -1000000, "maximum": 1000000},
     "count": {"type": "integer", "minimum": 0, "maximum": 1000000},
     "vector": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/number"}},

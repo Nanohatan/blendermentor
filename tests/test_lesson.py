@@ -346,6 +346,11 @@ STEP_CHANGES = [
         {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]], "exact": False},
         {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]], "exact": 1},
         {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 1, 0]] * 21},
+        {"check": "mode", "mode": "OBJECT"}, {"check": "mode", "mode": "object"},
+        {"check": "mode"}, {"check": "mode", "mode": "OBJECT", "count": 1},
+        {"check": "selection", "count": 1}, {"check": "selection"},
+        {"check": "selection", "match": {"type": "MESH"}, "active": {"dimensions": [2, 2, 2]}},
+        {"check": "selection", "active": {}}, {"check": "selection", "count": 1.5},
     )),
     {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
     {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
@@ -1240,3 +1245,36 @@ class TransformChecks(unittest.TestCase):
                  "message": "脚を4本、四隅に置いてください"}
         result = judge(check, snapshot=scene(*legs(CORNERS[:3])))
         self.assertEqual("脚を4本、四隅に置いてください", result["messages"][0])
+
+
+class SelectionAndModeChecks(unittest.TestCase):
+    """M2-03: interaction mode, selected objects and the active object."""
+
+    def test_mode(self):
+        check = {"check": "mode", "mode": "OBJECT"}
+        self.assertEqual("pass", judge(check, snapshot=scene())["result"])
+        result = judge(check, snapshot=scene(mode="EDIT_MESH"))
+        self.assertEqual("fail", result["result"])
+        self.assertIn("オブジェクトモードに切り替えてください（現在: 編集モード）", result["messages"])
+        self.assertEqual("fail", judge(check, snapshot=scene(mode="POSE"))["result"])
+
+    def test_exactly_the_cube_is_selected(self):
+        check = {"check": "selection", "count": 1, "match": {"type": "MESH", "dimensions": [2, 2, 2]}}
+        cube, camera = obj(selected=True), obj("Camera", type="CAMERA", selected=False)
+        self.assertEqual("pass", judge(check, snapshot=scene(cube, camera))["result"])
+        both = scene(cube, dict(camera, selected=True))
+        result = judge(check, snapshot=both)
+        self.assertEqual("fail", result["result"])
+        self.assertIn("2個", result["messages"][0])
+        wrong = scene(obj(selected=False), dict(camera, selected=True))
+        self.assertIn("Camera", judge(check, snapshot=wrong)["messages"][0])
+        self.assertEqual("fail", judge({"check": "selection", "match": {"type": "MESH"}},
+                                       snapshot=scene(obj()))["result"])
+
+    def test_active_object(self):
+        check = {"check": "selection", "active": {"type": "MESH"}}
+        cube = obj(selected=True)
+        self.assertEqual("pass", judge(check, snapshot=scene(cube, active="Cube"))["result"])
+        self.assertEqual("fail", judge(check, snapshot=scene(cube, active=None))["result"])
+        lamp = obj("Light", type="LIGHT")
+        self.assertEqual("fail", judge(check, snapshot=scene(cube, lamp, active="Light"))["result"])

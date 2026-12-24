@@ -314,3 +314,69 @@ kind("objects_at", {"match", "locations", "exact"})(objects_at_check)
 def explain_miss(objects, match, short):
     """Extra explanation when too few objects match (refined in M2-06)."""
     return []
+
+
+# ---------------------------------------------------------------------------
+# M2-03 Selection and mode. Snapshot: {"mode": context.mode string,
+# "active": name of the active object or None, "objects": [... "selected"]}
+# ---------------------------------------------------------------------------
+
+MODE_NAMES = {"OBJECT": "オブジェクトモード", "EDIT_MESH": "編集モード", "SCULPT": "スカルプトモード",
+              "PAINT_VERTEX": "頂点ペイントモード", "PAINT_WEIGHT": "ウェイトペイントモード",
+              "PAINT_TEXTURE": "テクスチャペイントモード"}
+
+
+def _parse_mode(data, path):
+    require(data.get("mode") in MODE_NAMES, path + ".mode")
+
+
+def mode_check(data, snapshot):
+    mode = snapshot.get("mode")
+    if mode == data["mode"]:
+        return outcome(PASS)
+    current = MODE_NAMES.get(mode, mode or "不明")
+    return failure(data, f"{MODE_NAMES[data['mode']]}に切り替えてください（現在: {current}）")
+
+
+mode_check.parser = _parse_mode
+kind("mode", {"mode"})(mode_check)
+
+
+def _parse_selection(data, path):
+    require(bool({"count", "match", "active"} & set(data)), path)
+    if "count" in data:
+        require(is_count(data["count"]), path + ".count")
+    for key in ("match", "active"):
+        if key in data:
+            parse_match(data[key], f"{path}.{key}")
+
+
+def selection_check(data, snapshot):
+    """Exactly ``count`` objects selected; every selected one (and the active one) matches."""
+    selected = [o for o in snapshot["objects"] if o["selected"]]
+    if "count" in data and len(selected) != data["count"]:
+        return failure(data, f"選択中のオブジェクトが{len(selected)}個です（必要: {data['count']}個）")
+    unknown = False
+    if "match" in data:
+        if not selected:
+            return failure(data, "オブジェクトが選択されていません")
+        for obj in selected:
+            diffs, missing = differences(obj, data["match"])
+            if diffs:
+                return failure(data, f"選択中の「{obj['name']}」が条件と違います", "、".join(diffs[:3]))
+            unknown = unknown or missing
+    if "active" in data:
+        active = next((o for o in snapshot["objects"] if o["name"] == snapshot.get("active")), None)
+        if active is None:
+            return failure(data, "アクティブなオブジェクトがありません")
+        diffs, missing = differences(active, data["active"])
+        if diffs:
+            return failure(data, f"アクティブな「{active['name']}」が条件と違います", "、".join(diffs[:3]))
+        unknown = unknown or missing
+    if unknown:
+        return outcome(UNKNOWN, [UNKNOWN_SHAPE])
+    return outcome(PASS)
+
+
+selection_check.parser = _parse_selection
+kind("selection", {"count", "match", "active"})(selection_check)
