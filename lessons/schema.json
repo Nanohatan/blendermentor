@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "addon/lesson/loader.py がこのスキーマと同じ判定をする（tests/test_lesson.py で照合）。JSON Schema で表せない制約: ステップ id の重複禁止、timestamp の start < end。",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "id", "title", "steps"],
@@ -16,8 +17,33 @@
     "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
   },
   "$defs": {
-    "text": {"type": "string", "pattern": "\\S"},
+    "text": {"type": "string", "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"},
     "list": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "highlight": {
+      "$comment": "名前の一覧は addon/ui/highlight_targets.py と一致させる。",
+      "type": "object", "additionalProperties": false, "required": ["level"],
+      "properties": {
+        "level": {"enum": ["area", "tab", "region", "panel"]},
+        "space": {"enum": ["VIEW_3D", "PROPERTIES", "OUTLINER", "NODE_EDITOR", "DOPESHEET_EDITOR",
+                           "GRAPH_EDITOR", "IMAGE_EDITOR", "SEQUENCE_EDITOR", "TEXT_EDITOR", "TIMELINE"]},
+        "target": {"$ref": "#/$defs/text"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"level": {"const": "region"}}},
+          "then": {"required": ["target"], "properties": {"target": {
+            "enum": ["header", "toolbar", "tool_header", "sidebar", "n_panel"]}}}
+        },
+        {
+          "if": {"properties": {"level": {"const": "panel"}}},
+          "then": {"required": ["target"], "properties": {"target": {
+            "enum": ["modifier_add_button", "material_slots", "render_settings", "output_settings",
+                     "transform_panel", "view3d_header", "properties_header", "outliner_header",
+                     "add_menu", "mesh_add_menu", "curve_add_menu", "surface_add_menu",
+                     "light_add_menu", "object_menu", "select_menu", "view_menu", "shader_add_menu"]}}}
+        }
+      ]
+    },
     "step": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "title", "instruction"],
@@ -28,8 +54,11 @@
         "explanation": {"$ref": "#/$defs/text"},
         "shortcut": {"$ref": "#/$defs/list"},
         "hints": {"$ref": "#/$defs/list"},
-        "highlight": {"type": "object"},
-        "validation": {"type": "object", "required": ["type"], "properties": {"type": {"$ref": "#/$defs/text"}}},
+        "highlight": {"$ref": "#/$defs/highlight"},
+        "validation": {
+          "$comment": "v1 では保存するだけで評価しない。type 以外の中身は M2 で定義する。",
+          "type": "object", "required": ["type"], "properties": {"type": {"$ref": "#/$defs/text"}}
+        },
         "timestamp": {
           "type": "object", "required": ["start", "end"], "additionalProperties": false,
           "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "exclusiveMinimum": 0}}

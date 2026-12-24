@@ -14,7 +14,10 @@ def refresh():
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
             area.tag_redraw()
-    trigger_highlight(step.highlight if step else None)
+    try:
+        trigger_highlight(step.highlight if step else None)
+    except Exception as exc:  # a drawing failure must not break lesson navigation
+        print(f"[BlenderMentor] Lesson highlight failed: {exc}")
 
 
 class BLENDERMENTOR_OT_lesson(bpy.types.Operator):

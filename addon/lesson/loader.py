@@ -2,8 +2,13 @@
 import json
 from dataclasses import fields
 
+from ..ui.highlight_targets import INJECTABLE_CLASS_MAP, REGION_TARGET_MAP, SPACE_CLASS_MAP
 from .errors import InvalidLesson
 from .models import Lesson, Step
+
+HIGHLIGHT_LEVELS = ("area", "tab", "region", "panel")
+# Levels whose target selects what is drawn; the other levels ignore target.
+HIGHLIGHT_TARGETS = {"region": REGION_TARGET_MAP, "panel": INJECTABLE_CLASS_MAP}
 
 
 def _require(condition, path):
@@ -13,6 +18,21 @@ def _require(condition, path):
 
 def _text(value):
     return isinstance(value, str) and value.strip() and "\0" not in value
+
+
+def _highlight(value, path):
+    """Accept only what ui.highlight.trigger_highlight can draw."""
+    _require(isinstance(value, dict) and set(value) <= {"level", "space", "target"}, path)
+    level = value.get("level")
+    _require(level in HIGHLIGHT_LEVELS, path + ".level")
+    if "space" in value:
+        _require(isinstance(value["space"], str) and value["space"] in SPACE_CLASS_MAP,
+                 path + ".space")
+    if level in HIGHLIGHT_TARGETS:
+        target = value.get("target")
+        _require(isinstance(target, str) and target in HIGHLIGHT_TARGETS[level], path + ".target")
+    elif "target" in value:
+        _require(_text(value["target"]), path + ".target")
 
 
 def _record(data, model, path):
@@ -52,10 +72,11 @@ def load_lesson(raw):
         step = _record(item, Step, path)
         _require(step["id"] not in ids, path + ".id 重複")
         ids.add(step["id"])
-        for key in ("validation", "highlight"):
-            if key in step:
-                _require(isinstance(step[key], dict), path + "." + key)
+        if "highlight" in step:
+            _highlight(step["highlight"], path + ".highlight")
         if "validation" in step:
+            # v1 stores validation unevaluated; its contents are defined in M2.
+            _require(isinstance(step["validation"], dict), path + ".validation")
             _require(_text(step["validation"].get("type")), path + ".validation.type")
         if "timestamp" in step:
             ts = step["timestamp"]

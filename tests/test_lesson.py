@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python3 -m unittest discover -s tests -p 'test_lesson*.py'"""
+import copy
 import importlib
 import json
+import re
 from pathlib import Path
 import sys
 from io import BytesIO
@@ -20,8 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = (ROOT / "lessons/table_basics.json").read_bytes()
 package = ModuleType("lesson_test_addon")
 package.__path__ = [str(ROOT / "addon")]
-with patch.dict(sys.modules, {package.__name__: package, "bpy": MagicMock()}):
+FAKE_BLENDER = {name: MagicMock() for name in ("bpy", "gpu", "gpu_extras", "gpu_extras.batch")}
+with patch.dict(sys.modules, {package.__name__: package, **FAKE_BLENDER}):
     server = importlib.import_module(package.__name__ + ".server")
+    highlight = importlib.import_module(package.__name__ + ".ui.highlight")
+    targets = importlib.import_module(package.__name__ + ".ui.highlight_targets")
+    loader = importlib.import_module(package.__name__ + ".lesson.loader")
     Session = type(server.session)
 
 
@@ -202,3 +208,153 @@ class HTTPProtection(unittest.TestCase):
         self.assertRejected(400, "invalid_request", self.post("select", b"{"))
         code, _, data = http("GET", "/api/lesson/status?t=1")
         self.assertEqual((200, "running"), (code, data["state"]))
+
+
+def schema_valid(instance, schema, root=None):
+    """Tiny JSON Schema 2020-12 subset: exactly the keywords lessons/schema.json uses.
+
+    Kept in the test so the parity check needs no external dependency.
+    """
+    root = root or schema
+    if "$ref" in schema:
+        schema = root["$defs"][schema["$ref"].rsplit("/", 1)[1]]
+    kind = schema.get("type")
+    checks = {
+        "object": lambda v: isinstance(v, dict),
+        "array": lambda v: isinstance(v, list),
+        "string": lambda v: isinstance(v, str),
+        "number": lambda v: type(v) in (int, float),
+    }
+    if kind and not checks[kind](instance):
+        return False
+
+    def same(a, b):  # JSON equality: booleans are not numbers, 1 == 1.0
+        return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+    if "const" in schema and not same(instance, schema["const"]):
+        return False
+    if "enum" in schema and not any(same(instance, v) for v in schema["enum"]):
+        return False
+    if "pattern" in schema and isinstance(instance, str) and not re.search(schema["pattern"], instance):
+        return False
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        if "minimum" in schema and instance < schema["minimum"]:
+            return False
+        if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
+            return False
+    if isinstance(instance, dict):
+        if any(key not in instance for key in schema.get("required", ())):
+            return False
+        props = schema.get("properties", {})
+        if schema.get("additionalProperties") is False and any(k not in props for k in instance):
+            return False
+        if any(k in instance and not schema_valid(instance[k], sub, root) for k, sub in props.items()):
+            return False
+    if isinstance(instance, list):
+        if len(instance) < schema.get("minItems", 0):
+            return False
+        if "items" in schema and not all(schema_valid(v, schema["items"], root) for v in instance):
+            return False
+    for sub in schema.get("allOf", ()):
+        if schema_valid(instance, sub["if"], root) and not schema_valid(instance, sub["then"], root):
+            return False
+    return True
+
+
+def loader_valid(data):
+    try:
+        loader.load_lesson(json.dumps(data, ensure_ascii=False))
+        return True
+    except ValueError:
+        return False
+
+
+SCHEMA = json.loads((ROOT / "lessons/schema.json").read_text())
+STEP_CHANGES = [
+    {}, {"id": "flatten"}, {"shortcut": "E"}, {"hints": [1]}, {"hints": []}, {"hints": [" "]},
+    {"hints": ["a\u0000b"]}, {"explanation": ""}, {"explanation": "ok"}, {"instruction": None},
+    {"code": "pass"}, {"validation": {}}, {"validation": {"type": "x", "extra": 1}},
+    {"validation": {"type": " "}}, {"validation": []},
+    {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
+    {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
+    {"timestamp": {"start": 0, "end": 1, "x": 2}}, {"timestamp": {"start": 0}},
+    {"highlight": None}, {"highlight": {}}, {"highlight": {"level": "area"}},
+    {"highlight": {"level": "area", "space": "VIEW_3D", "target": "viewport"}},
+    {"highlight": {"level": "area", "space": ["x"]}}, {"highlight": {"level": "area", "space": "view_3d"}},
+    {"highlight": {"level": "area", "target": 5}}, {"highlight": {"level": "area", "target": " "}},
+    {"highlight": {"level": "tab"}}, {"highlight": {"level": "TAB"}}, {"highlight": {"level": 1}},
+    {"highlight": {"level": "region", "space": "VIEW_3D", "target": "sidebar"}},
+    {"highlight": {"level": "region", "target": 5}}, {"highlight": {"level": "region"}},
+    {"highlight": {"level": "region", "target": "Sidebar"}},
+    {"highlight": {"level": "panel", "space": "PROPERTIES", "target": "transform_panel"}},
+    {"highlight": {"level": "panel", "target": "DATA_PT_modifiers"}},
+    {"highlight": {"level": "area", "color": "red"}},
+]
+LESSON_CHANGES = [
+    {}, {"schema_version": True}, {"schema_version": 2}, {"schema_version": "1"}, {"steps": []},
+    {"steps": {}}, {"title": " "}, {"title": "a\u0000"}, {"objectives": 5}, {"objectives": []},
+    {"difficulty": "beginner"}, {"source": {}}, {"source": {"type": "youtube", "video_id": "abc"}},
+    {"source": {"type": "vimeo", "video_id": "abc"}},
+    {"source": {"type": "youtube", "video_id": "abc", "t": 1}}, {"extra": 1},
+]
+
+
+class Validation(unittest.TestCase):
+    """R-02 / R-12: highlight validation and schema.json parity."""
+
+    def variants(self):
+        base = json.loads(SAMPLE)
+        for change in LESSON_CHANGES:
+            yield change, {**base, **change}
+        for change in STEP_CHANGES:
+            data = copy.deepcopy(base)
+            data["steps"][1].update(change)
+            yield {"steps[1]": change}, data
+
+    def test_loader_and_schema_agree(self):
+        for change, data in self.variants():
+            with self.subTest(change=change):
+                self.assertEqual(schema_valid(data, SCHEMA), loader_valid(data))
+
+    def test_sample_is_valid(self):
+        self.assertTrue(schema_valid(json.loads(SAMPLE), SCHEMA))
+        self.assertTrue(loader_valid(json.loads(SAMPLE)))
+
+    def test_documented_differences(self):
+        # Constraints JSON Schema cannot express: the loader is stricter on exactly these.
+        base = json.loads(SAMPLE)
+        duplicate = copy.deepcopy(base)
+        duplicate["steps"][1]["id"] = duplicate["steps"][0]["id"]
+        reversed_time = copy.deepcopy(base)
+        reversed_time["steps"][0]["timestamp"] = {"start": 2, "end": 1}
+        integral_float = {**base, "schema_version": 1.0}
+        for data in (duplicate, reversed_time, integral_float):
+            self.assertTrue(schema_valid(data, SCHEMA))
+            self.assertFalse(loader_valid(data))
+
+    def test_schema_names_match_highlight_module(self):
+        highlight_def = SCHEMA["$defs"]["highlight"]
+        self.assertEqual(set(targets.SPACE_CLASS_MAP), set(highlight_def["properties"]["space"]["enum"]))
+        by_level = {rule["if"]["properties"]["level"]["const"]: rule["then"]["properties"]["target"]["enum"]
+                    for rule in highlight_def["allOf"]}
+        self.assertEqual(set(targets.REGION_TARGET_MAP), set(by_level["region"]))
+        self.assertEqual(set(targets.INJECTABLE_CLASS_MAP), set(by_level["panel"]))
+        self.assertIs(highlight.SPACE_CLASS_MAP, targets.SPACE_CLASS_MAP)
+
+    def test_every_accepted_highlight_can_be_drawn(self):
+        for change in STEP_CHANGES:
+            value = change.get("highlight")
+            data = json.loads(SAMPLE)
+            data["steps"][0]["highlight"] = value
+            if "highlight" in change and loader_valid(data):
+                with self.subTest(highlight=value):
+                    highlight.trigger_highlight(value)
+
+    def test_rejected_highlight_would_crash_drawing(self):
+        # The pre-fix loader accepted these and trigger_highlight raised on them.
+        for value in ({"level": "region", "target": 5}, {"level": "area", "space": ["x"]}):
+            data = json.loads(SAMPLE)
+            data["steps"][0]["highlight"] = value
+            self.assertFalse(loader_valid(data))
+            with self.assertRaises((AttributeError, TypeError)):
+                highlight.trigger_highlight(value)
