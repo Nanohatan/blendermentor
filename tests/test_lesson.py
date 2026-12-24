@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python3 -m unittest discover -s tests -p 'test_lesson*.py'"""
+"""Lesson feature tests. Blender is not required (bpy/gpu are mocked).
+
+    python3 -m unittest discover -s tests -p 'test_lesson*.py'
+
+CompanionScript also runs `node --test tests/js` when node is installed.
+"""
 import copy
 import importlib
 import json
@@ -7,6 +12,9 @@ import re
 import shutil
 import subprocess
 import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 from io import BytesIO
@@ -586,3 +594,171 @@ class CompanionScript(unittest.TestCase):
         result = subprocess.run(["node", "--test", str(ROOT / "tests/js")],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+
+class LiveServer(unittest.TestCase):
+    """R-07: the real threaded server on a loopback socket, not a mocked handler."""
+
+    def setUp(self):
+        self.session = Session()
+        patcher = patch.object(server, "session", self.session)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.httpd = server.ThreadedHTTPServer(("127.0.0.1", 0), server.BlenderMentorHTTPHandler)
+        thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def request(self, action, body=b"", revision=None, **headers):
+        if action == "status":
+            req = urllib.request.Request(self.base + "/api/lesson/status", headers=headers)
+        else:
+            headers.setdefault("Content-Type", "application/json")
+            if revision is not None:
+                headers["If-Match"] = f'"{revision}"'
+            req = urllib.request.Request(self.base + "/api/lesson/" + action, data=body,
+                                         headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, json.loads(error.read())
+
+    def test_full_lesson_over_the_socket(self):
+        code, status = self.request("status")
+        self.assertEqual((200, "idle"), (code, status["state"]))
+        code, status = self.request("load", SAMPLE, status["revision"])
+        self.assertEqual(200, code)
+        _, status = self.request("start", revision=status["revision"])
+        for _ in range(8):
+            code, status = self.request("complete-step", revision=status["revision"])
+            self.assertEqual(200, code)
+        self.assertEqual("completed", status["state"])
+        self.assertEqual(list(range(8)), status["done"])
+
+    def test_concurrent_changes_with_one_revision_apply_once(self):
+        _, status = self.request("load", SAMPLE, self.request("status")[1]["revision"])
+        _, status = self.request("start", revision=status["revision"])
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(lambda _: self.request("complete-step", revision=status["revision"]),
+                                    range(8)))
+        codes = sorted(code for code, _ in results)
+        self.assertEqual([200] + [412] * 7, codes)
+        self.assertEqual([0], self.session.status()["done"])
+        self.assertEqual(status["revision"] + 1, self.session.revision)
+
+    def test_cross_site_requests_are_refused_on_the_socket(self):
+        _, status = self.request("status")
+        code, data = self.request("load", SAMPLE, status["revision"], Origin="https://evil.example")
+        self.assertEqual((403, "forbidden_origin"), (code, data["code"]))
+        self.assertEqual("idle", self.session.status()["state"])
+
+
+class ConcurrentSession(unittest.TestCase):
+    """R-07: the session invariants hold when many threads change it at once."""
+
+    def test_each_step_is_completed_once_under_contention(self):
+        s = Session()
+        s.apply("load", SAMPLE)
+        s.apply("start")
+        accepted, lock = [], threading.Lock()
+
+        def worker():
+            while True:
+                status = s.status()
+                if status["state"] != "running":
+                    return
+                try:
+                    s.apply("complete-step", revision=status["revision"])
+                except (errors.StaleRevision, errors.InvalidTransition):
+                    continue
+                with lock:
+                    accepted.append((status["revision"], status["index"]))
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        # Exactly one change per step and per revision, never two from one view.
+        self.assertEqual(8, len(accepted))
+        self.assertEqual(8, len({rev for rev, _ in accepted}))
+        self.assertEqual(list(range(8)), sorted(index for _, index in accepted))
+        self.assertEqual("completed", s.status()["state"])
+
+
+class FakeLayout:
+    """Records labels and operator buttons drawn by navigator.draw_lesson."""
+
+    def __init__(self, sink=None):
+        self.sink = sink if sink is not None else {"labels": [], "buttons": []}
+
+    def box(self):
+        return FakeLayout(self.sink)
+
+    row = box
+
+    def label(self, text):
+        self.sink["labels"].append(text)
+
+    def operator(self, idname, text):
+        op = MagicMock()
+        self.sink["buttons"].append((text, op))
+        return op
+
+
+class Panel(unittest.TestCase):
+    """R-07: the Blender panel draws every state with the current revision."""
+
+    def draw(self, s):
+        layout = FakeLayout()
+        with patch.object(navigator, "session", s):
+            navigator.draw_lesson(layout, 40)
+        return layout.sink
+
+    def test_each_state(self):
+        s = Session()
+        self.assertEqual({"labels": [], "buttons": []}, self.draw(s))
+        s.apply("load", SAMPLE)
+        expected = {"ready": ["開始", "レッスンを終了"]}
+        self.assertEqual(expected["ready"], [t for t, _ in self.draw(s)["buttons"]])
+        s.apply("start")
+        drawn = self.draw(s)
+        self.assertEqual(["次へ", "ヒント", "完了して次へ", "中断", "レッスンを終了"],
+                         [t for t, _ in drawn["buttons"]])
+        self.assertTrue(all(op.revision == s.revision for _, op in drawn["buttons"]))
+        self.assertIn("1. 天板の準備", drawn["labels"])
+        s.apply("pause")
+        self.assertEqual(["再開", "レッスンを終了"], [t for t, _ in self.draw(s)["buttons"]])
+        s.apply("resume")
+        for _ in range(8):
+            s.apply("complete-step")
+        self.assertEqual(["再挑戦", "レッスンを終了"], [t for t, _ in self.draw(s)["buttons"]])
+
+    def test_buttons_only_use_operator_actions(self):
+        s = Session()
+        s.apply("load", SAMPLE)
+        s.apply("start")
+        s.apply("select", 3)
+        actions = {op.action for _, op in self.draw(s)["buttons"]}
+        self.assertLessEqual(actions, navigator.OPERATOR_ACTIONS)
+
+
+class ExistingEndpoints(unittest.TestCase):
+    """Regression: endpoints outside /api/lesson keep their previous behaviour."""
+
+    def test_step_and_chat_are_still_queued_without_lesson_checks(self):
+        timers = server.bpy.app.timers
+        for path, body in (("/api/step", b'{"action": "next"}'), ("/api/chat", b'{"message": "hi"}')):
+            timers.reset_mock()
+            with self.subTest(path=path):
+                code, head, _ = http("POST", path, body, Host="example.invalid")
+                self.assertEqual(200, code)
+                self.assertEqual("*", head["Access-Control-Allow-Origin"])
+                timers.register.assert_called_once()
+
+    def test_unknown_get_is_404(self):
+        self.assertEqual(404, http("GET", "/api/lesson/unknown")[0])

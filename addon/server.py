@@ -31,6 +31,9 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     """Handle requests in separate threads for responsiveness."""
     daemon_threads = True
     allow_reuse_address = True
+    # The companion polls several endpoints at once; the default backlog of 5
+    # made bursts of simultaneous connections fail with "connection refused".
+    request_queue_size = 32
 
 
 class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
