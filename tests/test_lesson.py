@@ -1084,6 +1084,25 @@ class GradingInterface(unittest.TestCase):
         with self.assertRaises(errors.InvalidTransition):
             self.s.apply("auto-complete", token)
 
+    def test_an_overtaken_judgement_is_void(self):
+        # Codex M2-01 re-review: judgement A starts, B starts and fails, A's late PASS arrives.
+        token_a, _ = self.s.grading_target()
+        token_b, _ = self.s.grading_target()
+        self.assertTrue(self.s.set_feedback(token_b, checks.outcome(checks.FAIL, ["脚が3本"])))
+        self.assertFalse(self.s.set_feedback(token_a, checks.outcome(checks.PASS)))
+        with self.assertRaises(errors.InvalidTransition):
+            self.s.apply("auto-complete", token_a)
+        self.assertEqual("fail", self.s.status()["feedback"]["result"])
+        self.s.grading_target()                 # a newer judgement is running: keep showing B
+        self.assertEqual("fail", self.s.status()["feedback"]["result"])
+        # A PASS recorded by A, then a newer judgement C starts: A can no longer complete.
+        token_c, _ = self.s.grading_target()
+        self.s.set_feedback(token_c, checks.outcome(checks.PASS))
+        self.s.grading_target()
+        with self.assertRaises(errors.InvalidTransition):
+            self.s.apply("auto-complete", token_c)
+        self.assertEqual([], self.s.status()["done"])
+
     def test_pause_and_hint_retire_the_token(self):
         for action in (("pause", "resume"), ("hint",)):
             token = self.passed()

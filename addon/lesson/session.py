@@ -34,6 +34,7 @@ class Session:
         # at 0, so a view from an earlier run must not match a new session.
         self.generation = secrets.token_hex(4)
         self.revision = 0
+        self.judgement = 0
         self._reset(None)
 
     def _reset(self, lesson):
@@ -64,32 +65,38 @@ class Session:
                         graded=is_automatic(step.validation),
                         feedback=({"result": self.feedback["result"],
                                    "messages": self.feedback["messages"]}
-                                  if self._feedback_current() else None),
+                                  if self._feedback_current(exact=False) else None),
                         instruction=step.instruction,
                         explanation=step.explanation, shortcut=step.shortcut,
                         hints=step.hints[:shown], more=shown < len(step.hints))
 
-    # A grading token names one judgement opportunity: this session, this
-    # revision (any navigation, pause, restart or completion changes it) and
-    # this step. Results and auto-completion are only accepted for the
-    # current token, so a judgement made before the learner moved, restarted
-    # or completed the step can never complete it later.
+    # A grading token names one judgement: this session, this revision (any
+    # navigation, pause, restart or completion changes it), this step and a
+    # judgement number issued by grading_target(). Results and
+    # auto-completion are accepted only for the latest token, so a judgement
+    # started before the learner moved, restarted or completed the step, or
+    # overtaken by a newer judgement, can never complete it.
     def _token(self):
-        return (self.generation, self.revision, self.index)
+        return (self.generation, self.revision, self.index, self.judgement)
 
     def _open_for_grading(self):
         return (self.state == "running" and self.index not in self.done
                 and is_automatic(self.lesson.steps[self.index].validation))
 
-    def _feedback_current(self):
-        return (self.feedback is not None and self.feedback["token"] == self._token()
-                and self._open_for_grading())
+    def _feedback_current(self, exact=True):
+        """Feedback recorded for the latest judgement (exact) or, for display,
+        for any judgement of the current step that has not been superseded yet."""
+        if self.feedback is None or not self._open_for_grading():
+            return False
+        token = self.feedback["token"]
+        return token == self._token() if exact else token[:3] == self._token()[:3]
 
     def grading_target(self):
         """(token, validation) of a step waiting for a scene check, else None."""
         with self.lock:
             if not self._open_for_grading():
                 return None
+            self.judgement += 1
             return self._token(), self.lesson.steps[self.index].validation
 
     def set_feedback(self, token, result):
