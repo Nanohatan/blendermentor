@@ -1,108 +1,159 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Is a generated check backed by what the video says?
 
-A check is kept only when each of its values is said in the subtitles of
-its own step: numbers with a sign and a unit that fit the field (a length
-in metres or without unit for a location, degrees for a rotation, "倍" for
-a scale, a count word for counts), the mode by its name, an object type
-other than a mesh by its name. Anything else is reported, and the caller
-leaves the step to be checked by hand. No unit conversion is attempted:
-"5 cm" never backs a dimension of 0.05 or 5.
+The checks come from a language model; the subtitles are the only facts.
+A check is kept only when the subtitles of its own step say each part of
+it, read conservatively:
+
+- Numbers keep their sign and unit, and the unit must fit the field: a
+  length (m or none) for locations and sizes, degrees for rotations, none
+  or "倍" for scales, a counter word for counts ("個", "つ", "本" ...),
+  "頂点" for vertex counts and "面" for face counts. No conversion: "5 cm"
+  backs nothing.
+- Each value is used at most as often as it is said ("2 × 2 × 0.1" backs
+  [2, 2, 0.1], not [2, 2, 2]).
+- Moves, rotations and scales also need their operation (G / 移動,
+  R / 回転, S / 拡大・縮小 ...) and every changed axis named (X / Y / Z),
+  except a uniform change of all three axes said as such ("全体", "均等").
+  Unchanged axes (location/rotation 0, scale 1) need no words.
+- Several locations need their number said as a count.
+- Modes and object types other than meshes need their name, as a word
+  (not inside another word) and in a sentence that does not negate it.
+
+Anything else is reported and the caller leaves the step to be checked by
+hand. This is a filter against invention, not an understanding of the
+video: it may reject correct checks, which then become manual.
 """
 import re
 import unicodedata
+from collections import Counter
 
 UNITS = {
     "length": ("メートル", "m"),
     "angle": ("度", "°", "deg"),
     "factor": ("倍",),
-    "count": ("個", "つ", "本", "枚", "コ", "頂点", "面", "辺"),
+    "objects": ("個", "つ", "本", "枚", "コ", "体", "箇所", "か所"),
+    "vertex": ("頂点",),
+    "face": ("面",),
     "foreign": ("センチ", "ミリ", "キロ", "パーセント", "インチ", "cm", "mm", "km", "%", "秒", "分",
-                "fps", "px"),
+                "fps", "px", "辺"),
 }
 _UNIT_OF = {word: cls for cls, words in UNITS.items() for word in words}
 _UNIT_RE = "|".join(sorted(map(re.escape, _UNIT_OF), key=len, reverse=True))
 TOKEN = re.compile(r"(?P<sign>マイナス|-)?\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>" + _UNIT_RE + r")?")
 FIELD_UNITS = {
-    "location": {"none", "length"}, "dimensions": {"none", "length"},
-    "rotation": {"none", "angle"}, "scale": {"none", "factor"}, "count": {"none", "count"},
+    "location": {"none", "length"}, "dimensions": {"none", "length"}, "rotation": {"angle"},
+    "scale": {"none", "factor"}, "count": {"objects"}, "vertices": {"vertex"}, "faces": {"face"},
 }
 FIELD_LABELS = {"location": "位置", "dimensions": "寸法", "rotation": "回転", "scale": "スケール",
                 "count": "件数", "vertices": "頂点数", "faces": "面数"}
+OPERATION_WORDS = {
+    "location": ("移動", "動か", "位置", "置", "key:g"),
+    "rotation": ("回転", "傾け", "key:r"),
+    "scale": ("スケール", "拡大", "縮小", "倍", "key:s"),
+    "dimensions": ("寸法", "大きさ", "サイズ", "厚さ", "厚み", "幅", "高さ", "奥行", "×"),
+}
+NEUTRAL = {"location": 0, "rotation": 0, "scale": 1}
+UNIFORM_WORDS = ("全体", "均等", "全方向", "すべての軸", "全ての軸", "uniform")
+NEGATION = ("ない", "ません", "なし", "せず", "しないで")
 MODE_WORDS = {
     "OBJECT": ("オブジェクトモード", "object mode"),
     "EDIT_MESH": ("編集モード", "エディットモード", "edit mode"),
-    "SCULPT": ("スカルプト", "sculpt"),
+    "SCULPT": ("スカルプトモード", "sculpt mode"),
     "PAINT_VERTEX": ("頂点ペイント", "vertex paint"),
     "PAINT_WEIGHT": ("ウェイトペイント", "weight paint"),
     "PAINT_TEXTURE": ("テクスチャペイント", "texture paint"),
 }
 TYPE_WORDS = {
     "CAMERA": ("カメラ", "camera"), "LIGHT": ("ライト", "light"), "EMPTY": ("エンプティ", "empty"),
-    "CURVE": ("カーブ", "curve"), "FONT": ("テキスト", "text"), "ARMATURE": ("アーマチュア", "armature"),
+    "CURVE": ("カーブ", "curve"), "FONT": ("テキストオブジェクト", "text object"),
+    "ARMATURE": ("アーマチュア", "armature"),
 }
+AXES = "xyz"
 
 
 def normalize(text):
     return unicodedata.normalize("NFKC", text).replace("−", "-").lower()
 
 
+def _word(word):
+    """A pattern for ``word`` as a whole word: a key letter, a katakana or a Latin word."""
+    if word.startswith("key:"):
+        return re.compile(rf"(?<![a-z0-9]){word[4:]}(?![a-z0-9])")
+    if word.isascii():
+        return re.compile(rf"(?<![a-z]){re.escape(word)}(?![a-z])")
+    return re.compile(rf"(?<![ァ-ヶー]){re.escape(word)}(?![ァ-ヶー])")
+
+
+def _mentions(text, words):
+    return any(_word(w).search(text) for w in words)
+
+
 def tokens(text):
-    """{(signed value, unit class)} said in ``text``."""
-    found = set()
-    for m in TOKEN.finditer(normalize(text)):
+    """Counter of (signed value, unit class) said in ``text``."""
+    found = Counter()
+    for m in TOKEN.finditer(text):
         value = float(m.group("num")) * (-1 if m.group("sign") else 1)
-        found.add((value, _UNIT_OF.get(m.group("unit"), "none")))
+        found[(value, _UNIT_OF.get(m.group("unit"), "none"))] += 1
     return found
 
 
-def _said(value, field, said):
-    classes = FIELD_UNITS["count" if field in ("vertices", "faces") else field]
-    return any(abs(v - value) < 1e-9 and cls in classes for v, cls in said)
+def _times_said(value, field, said):
+    return sum(n for (v, cls), n in said.items() if abs(v - value) < 1e-9 and cls in FIELD_UNITS[field])
 
 
-def _number(value):
-    return type(value) in (int, float)
-
-
-# The value an axis keeps when the video only talks about another axis:
-# "raise by 1.05" is location [0, 0, 1.05], "scale Z by 0.05" is [1, 1, 0.05].
-NEUTRAL = {"location": 0, "rotation": 0, "scale": 1}
-
-
-def _vector(values, field, said):
-    """Unsaid components. A neutral component counts as said only next to a
-    said component that is not neutral."""
-    if not isinstance(values, list) or not all(map(_number, values)):
-        return []  # the add-on's validation rejects the shape
+def _vector(values, field, text, said):
+    label = FIELD_LABELS[field]
     neutral = NEUTRAL.get(field)
-    moved = [v for v in values if v != neutral]
-    missing = [v for v in moved if not _said(v, field, said)]
-    rest = [v for v in values if v == neutral]
-    if rest and (not moved or len(missing) == len(moved)) and not _said(neutral, field, said):
-        missing.append(neutral)
-    return [f"{FIELD_LABELS[field]} {v:g}" for v in missing]
-
-
-def unsupported(check, text):
-    """What in ``check`` the subtitle ``text`` does not say (empty: all backed)."""
-    said, low = tokens(text), normalize(text)
+    changed = [(axis, v) for axis, v in zip(AXES, values) if v != neutral]
+    if not changed:
+        # Nothing changes: only a value said as such backs it (e.g. "回転を 0 度に").
+        return [] if _times_said(values[0], field, said) else [f"{label} {values[0]:g}"]
     problems = []
-    if check.get("check") == "mode":
-        if not any(word in low for word in MODE_WORDS.get(check.get("mode"), ())):
-            problems.append(f"モード {check.get('mode')}")
-    if "count" in check and _number(check["count"]) and not _said(check["count"], "count", said):
+    if field in OPERATION_WORDS and not _mentions(text, OPERATION_WORDS[field]):
+        problems.append(f"{label}の操作")
+    uniform = (field in NEUTRAL and len(changed) == 3 and len({v for _, v in changed}) == 1
+               and _mentions(text, UNIFORM_WORDS))
+    if field in NEUTRAL and not uniform:
+        unnamed = [axis for axis, _ in changed if not _mentions(text, ("key:" + axis, axis + "軸"))]
+        problems += [f"{label}の{axis.upper()}軸" for axis in unnamed]
+    needed = Counter([changed[0][1]] if uniform else [v for _, v in changed])
+    problems += [f"{label} {v:g}" for v, n in needed.items() if _times_said(v, field, said) < n]
+    return problems
+
+
+def _named(cues, words):
+    """Some subtitle line names one of ``words`` without negating it."""
+    return any(_mentions(cue, words) and not any(neg in cue for neg in NEGATION) for cue in cues)
+
+
+def unsupported(check, cues):
+    """What in a well-formed ``check`` the step's subtitle lines do not say."""
+    lines = [normalize(c) for c in cues]
+    text = "\n".join(lines)
+    said = tokens(text)
+    problems = []
+    kind = check["check"]
+    if kind == "mode" and not _named(lines, MODE_WORDS.get(check["mode"], ())):
+        problems.append(f"モード {check['mode']}")
+    if "count" in check and _times_said(check["count"], "count", said) < 1:
         problems.append(f"件数 {check['count']:g}")
-    match = check.get("match") if isinstance(check.get("match"), dict) else {}
-    kind = match.get("type")
-    if kind not in (None, "MESH") and not any(w in low for w in TYPE_WORDS.get(kind, ())):
-        problems.append(f"種類 {kind}")
-    for field in ("location", "rotation", "scale", "dimensions"):
-        if field in match:
-            problems += _vector(match[field], field, said)
-    for field in ("vertices", "faces"):
-        if field in match and _number(match[field]) and not _said(match[field], field, said):
-            problems.append(f"{FIELD_LABELS[field]} {match[field]:g}")
-    for point in check.get("locations") or ():
-        problems += _vector(point, "location", said)
+    for key in ("match", "active"):
+        match = check.get(key) or {}
+        if match.get("type") not in (None, "MESH") and not _named(lines, TYPE_WORDS.get(match["type"], ())):
+            problems.append(f"種類 {match['type']}")
+        for field in ("location", "rotation", "scale", "dimensions"):
+            if field in match:
+                problems += _vector(match[field], field, text, said)
+        for field in ("vertices", "faces"):
+            if field in match and _times_said(match[field], field, said) < 1:
+                problems.append(f"{FIELD_LABELS[field]} {match[field]:g}")
+        for field in ("tolerance", "angle_tolerance"):
+            if field in match:
+                problems.append("許容誤差")  # never from a video
+    points = check.get("locations") or []
+    if len(points) > 1 and _times_said(len(points), "count", said) < 1:
+        problems.append(f"位置の数 {len(points)}")
+    for point in points:
+        problems += _vector(point, "location", text, said)
     return problems

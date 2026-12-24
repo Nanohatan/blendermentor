@@ -21,6 +21,7 @@ MAX_STEPS = loader.MAX_STEPS
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 MARGIN = 3.0           # seconds a step's time range may reach beyond the subtitles
 MAX_EVIDENCE = 20.0    # a longer range cannot tell which words belong to the step
+EDGE = 0.25            # rounding allowance at the ends of a step's range
 MATCH_KEYS = ("type", "location", "rotation", "scale", "dimensions", "vertices", "faces")
 CHECK_KEYS = {"mode": ("mode",), "objects": ("match", "count"),
               "objects_at": ("match", "locations"), "selection": ("count", "match")}
@@ -39,7 +40,7 @@ def _texts(values):
 
 def _check(raw):
     """One check from the answer with its nulls removed (shape only)."""
-    if not isinstance(raw, dict) or raw.get("check") not in CHECK_KEYS:
+    if not isinstance(raw, dict) or not isinstance(raw.get("check"), str) or raw["check"] not in CHECK_KEYS:
         return None
     check = {"check": raw["check"]}
     for key in CHECK_KEYS[raw["check"]]:
@@ -55,7 +56,7 @@ def _check(raw):
 
 
 def _validation(raw_checks, evidence, where, warnings):
-    """A scene validation backed by ``evidence`` (the step's subtitle text), else manual."""
+    """A scene validation backed by ``evidence`` (the step's subtitle lines), else manual."""
     manual = {"type": "manual"}
     if not isinstance(raw_checks, list) or not raw_checks:
         return manual
@@ -66,16 +67,17 @@ def _validation(raw_checks, evidence, where, warnings):
     if evidence is None:
         warnings.append(f"{where}: 判定の根拠になる字幕の区間を特定できないため、手動確認にしました")
         return manual
-    unsaid = [problem for c in built for problem in unsupported(c, evidence)]
-    if unsaid:
-        shown = "、".join(unsaid[:5])
-        warnings.append(f"{where}: 字幕で確かめられない値（{shown}）を含むため手動確認にしました")
-        return manual
-    validation = {"type": "scene", "checks": built}
+    # The add-on's own rules first: grounding only reads well-formed checks.
+    validation = json.loads(json.dumps({"type": "scene", "checks": built}))
     try:
-        checks.parse_validation(json.loads(json.dumps(validation)))
+        checks.parse_validation(validation)
     except checks.CheckError as exc:
         warnings.append(f"{where}: 判定の形式が正しくないため手動確認にしました（{exc.path}）")
+        return manual
+    unsaid = [problem for c in validation["checks"] for problem in unsupported(c, evidence)]
+    if unsaid:
+        shown = "、".join(unsaid[:5])
+        warnings.append(f"{where}: 字幕で確かめられない内容（{shown}）を含むため手動確認にしました")
         return manual
     return validation
 
@@ -116,9 +118,11 @@ def build(answer, video_id, lesson_id, cues, title=None):
         if (type(start) in (int, float) and type(end) in (int, float)
                 and first - MARGIN <= start < end <= last + MARGIN):
             step["timestamp"] = {"start": max(0, start), "end": end}
-            # Only words said inside the step's own range back its checks.
+            # Only lines said entirely inside the step's own range back its
+            # checks; a line that runs into the next step belongs to neither.
             if end - start <= MAX_EVIDENCE:
-                evidence = "\n".join(c.text for c in cues if c.end > start and c.start < end)
+                evidence = [c.text for c in cues
+                            if c.start >= start - EDGE and c.end <= end + EDGE]
         else:
             warnings.append(f"{where}: 字幕の範囲にない時刻のため、動画の区間を付けませんでした")
         step["validation"] = _validation(raw.get("checks"), evidence, where, warnings)

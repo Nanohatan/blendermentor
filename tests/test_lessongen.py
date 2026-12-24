@@ -293,7 +293,7 @@ class CodexM4Review(unittest.TestCase):
         self.assertTrue(self.kept([check("selection", count=1)]))              # "1つ選んで"
 
     def test_units_and_signs(self):
-        cues = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\n厚さ 5 cm、角度は 90 度、マイナス 2 だけ X に動かし、2 個並べます\n")
+        cues = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\n厚さ 5 cm、Z 軸に 90 度回転、マイナス 2 だけ X に動かし、2 個並べます\n")
         self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[5, 5, 5]))], 1, 9, cues))
         self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[0.05, 0.05, 0.05]))], 1, 9, cues))
         self.assertFalse(self.kept([check("objects", count=2, match=match(location=[2, 0, 0]))], 1, 9, cues))
@@ -332,6 +332,82 @@ class CodexM4Review(unittest.TestCase):
                "3\n00:00:03,200 --> 00:00:05,000\n同じ文\n")
         cues = subtitles.parse(raw)
         self.assertEqual([(1.0, 5.0), (100.0, 105.0)], [(c.start, c.end) for c in cues])
+
+
+class CodexM4ReReview(unittest.TestCase):
+    """Codex re-review of M4 (d723a97): values tied to lines, axes, counters and words."""
+
+    def setUp(self):
+        self.cues = subtitles.parse(SRT.read_bytes())
+
+    def kept(self, checks, start=5, end=9, text=None):
+        cues = subtitles.parse(f"1\n00:00:01,000 --> 00:00:09,000\n{text}\n") if text else self.cues
+        if text:
+            start, end = 1, 9
+        answer = {"title": "t", "objectives": [], "steps": [step(1, start, end, checks)]}
+        lesson, _ = build(answer, "M4testVideo", "gen", cues)
+        return lesson["steps"][0]["validation"]["type"] == "scene"
+
+    def test_a_line_running_into_the_next_step_backs_nothing(self):
+        dims = check("objects", count=1, match=match(dimensions=[2, 2, 0.1]))   # said at 10-14 s
+        self.assertFalse(self.kept([dims], 5, 10.01))
+        self.assertTrue(self.kept([dims], 10, 14))
+
+    def test_values_are_tied_to_their_axis_operation_and_count(self):
+        ok = check("objects", count=1, match=match(scale=[1, 1, 0.05]))
+        self.assertTrue(self.kept([ok]))
+        for scale in ([0.05, 1, 1], [0.05, 0.05, 0.05], [1, 1, 0.5]):
+            with self.subTest(scale=scale):
+                self.assertFalse(self.kept([check("objects", count=1, match=match(scale=scale))]))
+        moved = check("objects", count=1, match=match(location=[0, 0, 0.05]))   # 0.05 was a scale
+        self.assertFalse(self.kept([moved]))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(scale=[0.5, 0.5, 0.5]))],
+                                  text="全体を 1つ、S キーで 0.5 倍に均等に縮小します"))
+
+    def test_several_locations_need_their_number(self):
+        spots = check("objects_at", match=match(type="MESH"), locations=[[2, 0, 0], [0, 2, 0], [0, 0, 2]])
+        self.assertFalse(self.kept([spots], text="X に 2 m 移動します"))
+        four = check("objects_at", match=match(type="MESH"), locations=[[2, 0, 0], [-2, 0, 0]])
+        self.assertTrue(self.kept([four], text="脚を 2 本、X に 2 m とマイナス 2 m の位置に置きます"))
+
+    def test_counts_need_their_counter(self):
+        self.assertFalse(self.kept([check("selection", count=2)], text="寸法は 2 × 2 × 0.1 です"))
+        self.assertFalse(self.kept([check("objects", count=8, match=match(type="MESH"))], text="8 頂点の立方体"))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(type="MESH", vertices=8))],
+                                  text="8 頂点の立方体が1つあります"))
+
+    def test_negated_or_embedded_names_back_nothing(self):
+        self.assertFalse(self.kept([check("mode", mode="EDIT_MESH")], text="ここでは編集モードには入らないでください"))
+        self.assertTrue(self.kept([check("mode", mode="EDIT_MESH")], text="Tab キーで編集モードに入ります"))
+        light = check("objects", count=1, match=match(type="LIGHT"))
+        self.assertFalse(self.kept([light], text="選択中の1つをハイライトします"))
+        self.assertTrue(self.kept([light], text="ライトを1つ追加します"))
+        font = check("objects", count=1, match=match(type="FONT"))
+        self.assertFalse(self.kept([font], text="the texture has 1 image"))
+
+    def test_malformed_answers_are_manual_not_crashes(self):
+        for bad in ({"check": ["objects"]}, check("mode", mode=["OBJECT"]),
+                    check("objects", count=1, match=match(type=["MESH"])),
+                    check("objects_at", match=match(type="MESH"), locations=5),
+                    check("objects", count="1", match=match(type="MESH")), "objects", None):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.kept([bad]))
+
+    def test_write_failures_are_reported_not_raised(self):
+        from unittest import mock
+        from lessongen.__main__ import write_atomically
+        folder = Path(tempfile.mkdtemp(prefix="lessongen-io-"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(folder)]))
+        with mock.patch("os.link", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaises(GenerationError):
+                write_atomically(folder / "out.json", "x")
+        self.assertEqual([], os.listdir(folder))
+        locked = folder / "locked"
+        locked.mkdir()
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        with self.assertRaises(GenerationError):
+            write_atomically(locked / "out.json", "x")
 
 
 if __name__ == "__main__":

@@ -39,7 +39,10 @@ def write_atomically(path, text, replace=False):
     if ``path`` appeared meanwhile (another run, another user), so an
     existing lesson is never overwritten.
     """
-    handle, temp = tempfile.mkstemp(prefix=".lessongen-", suffix=".json", dir=path.parent)
+    try:
+        handle, temp = tempfile.mkstemp(prefix=".lessongen-", suffix=".json", dir=path.parent)
+    except OSError as exc:
+        raise GenerationError(f"{path.parent} に書き込めません（{exc.strerror}）") from exc
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(text)
@@ -50,6 +53,9 @@ def write_atomically(path, text, replace=False):
                 os.link(temp, path)
             except FileExistsError as exc:
                 raise GenerationError(f"{path} が生成中に作られたため書き出しませんでした") from exc
+    except OSError as exc:
+        # No fallback to os.replace: without --replace nothing may be overwritten.
+        raise GenerationError(f"{path} に書き出せませんでした（{exc.strerror or exc}）") from exc
     finally:
         Path(temp).unlink(missing_ok=True)
 
