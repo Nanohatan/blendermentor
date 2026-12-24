@@ -64,7 +64,9 @@ SIZE_ROW = re.compile(r"(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)\s*[×x*]\s*(\
 UNIFORM_WORDS = ("全体", "均等", "全方向", "すべての軸", "全ての軸", "uniform")
 # Lines that negate or forbid something back nothing at all ("移動しないで",
 # "入らずに"); "まず" (first) is not a negation.
-NEGATION = re.compile(r"ない|ません|なし|せず|ずに|ずと|ぬ|ないで|禁止|don't|do not|never|without")
+NEGATION = re.compile(r"ない|ません|なし|せず|ずに|ずと|ぬ|ないで|禁止|don't|do not|never|without"
+                      # "動かさず、" / "入らず。" but not "まず、" or "必ず、"
+                      r"|(?<!ま)(?<!必)(?<!かなら)ず(?=[、。,，\s]|$)")
 SENTENCE = re.compile(r"[。!?！？\n]+")
 CLAUSE = re.compile(r"[、，]|,(?!\d)")
 AXIS_MENTION = re.compile(r"(?<![a-z0-9])([xyz])(?![a-z0-9])|([xyz])軸")
@@ -154,7 +156,7 @@ def _in_order(values, text):
                for m in SIZE_ROW.finditer(text))
 
 
-def _vector(values, field, text, needed):
+def _vector(values, field, text, needed, single=True):
     """Problems of one vector; the values it needs are added to ``needed``
     (a Counter of (field, value)) so uses across vectors are counted together."""
     label = FIELD_LABELS[field]
@@ -177,10 +179,18 @@ def _vector(values, field, text, needed):
         if v == neutral and any(a == axis and abs(said - neutral) > 1e-9 and cls in FIELD_UNITS[field]
                                 for a, said, cls in pairs):
             problems.append(f"{label}の{axis.upper()}軸")
+    # Two different values for one axis ("Z に 2。さらに Z に 3") leave the
+    # final state unknown: the first would pass halfway through.
+    for axis in AXES if single else ():   # several locations legitimately differ
+        if len({said for a, said, cls in pairs if a == axis and cls in FIELD_UNITS[field]}) > 1:
+            problems.append(f"{label}の{axis.upper()}軸の最終値")
     if not changed:
         # All axes unchanged: only a reset said as such ("原点に", "回転をリセット",
-        # or each axis with its neutral value) backs it, not one axis "は0のまま".
-        if not (all(_paired(pairs, a, neutral, field) for a in AXES) or RESET_WORDS[field].search(text)):
+        # or each axis with its neutral value) backs it, not one axis "は0のまま",
+        # and only when nothing else is said about this operation afterwards.
+        sentences = [sentence for sentence in text.split("\n") if sentence]
+        if not (all(_paired(pairs, a, neutral, field) for a in AXES)
+                or (len(sentences) == 1 and RESET_WORDS[field].search(text))):
             problems.append(f"{label} {neutral:g}（すべての軸）")
         return problems
     uniform = len(changed) == 3 and len({v for _, v in changed}) == 1 and _mentions(text, UNIFORM_WORDS)
@@ -276,7 +286,7 @@ def unsupported(check, cues):
     if len(points) > 1 and _times_said(len(points), "count", said) < 1:
         problems.append(f"位置の数 {len(points)}")
     for point in points:
-        problems += _vector(point, "location", text, needed)
+        problems += _vector(point, "location", text, needed, single=False)
     problems += [f"{FIELD_LABELS[field]} {value:g}" for (field, value), n in needed.items()
                  if _times_said(value, field, tokens(about(text, field))) < n]
     return problems

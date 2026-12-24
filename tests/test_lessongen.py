@@ -540,5 +540,28 @@ class CodexFinalIntegrationReReview(unittest.TestCase):
         self.assertTrue(self.kept([right], "立方体1個の寸法はXに2、Yに3、Zに1。位置はXに3、Yに2、Zに1移動。"))
 
 
+class CodexFinalIntegrationLastReview(unittest.TestCase):
+    """Codex last integration re-review (a016069): intermediate positions and "動かさず"."""
+
+    kept = CodexFinalIntegrationReReview.kept
+
+    def test_an_intermediate_position_is_not_the_final_one(self):
+        origin = check("objects", count=1, match=match(location=[0, 0, 0]))
+        self.assertFalse(self.kept([origin], "立方体1個を原点に置きます。原点から上に2移動します。"))
+        halfway = check("objects", count=1, match=match(location=[0, 0, 2]))
+        self.assertFalse(self.kept([halfway], "立方体1個をZ軸に2移動。さらにZ軸に3移動。"))
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[0, 0, 3]))],
+                                   "立方体1個をZ軸に2移動。さらにZ軸に3移動。"))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[2, 3, 0]))],
+                                  "立方体1個をX軸に2移動。Y軸に3移動。"))
+
+    def test_not_moving_is_not_a_move(self):
+        moved = check("objects", count=1, match=match(location=[0, 0, 2]))
+        self.assertFalse(self.kept([moved], "立方体1個をZ軸に2動かさず、ここで止めます。"))
+        self.assertFalse(self.kept([moved], "立方体1個をZ軸に2動かさず。"))
+        self.assertTrue(self.kept([moved], "まず、立方体1個をZ軸に2移動します。"))
+        self.assertTrue(self.kept([moved], "必ず、立方体1個をZ軸に2移動します。"))
+
+
 if __name__ == "__main__":
     unittest.main()
