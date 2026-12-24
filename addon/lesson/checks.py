@@ -72,7 +72,8 @@ def parse_validation(data, path="validation"):
     require(isinstance(checks, list) and 0 < len(checks) <= MAX_CHECKS, path + ".checks")
     for index, check in enumerate(checks):
         item = f"{path}.checks[{index}]"
-        require(isinstance(check, dict) and check.get("check") in KINDS, item + ".check")
+        require(isinstance(check, dict) and isinstance(check.get("check"), str)
+                and check["check"] in KINDS, item + ".check")
         keys, parse, _ = KINDS[check["check"]]
         require(set(check) <= keys | {"check", "message"}, item)
         if "message" in check:
@@ -99,22 +100,34 @@ def failure(check, header, *details):
     return outcome(FAIL, [check.get("message") or header, *details])
 
 
+def _run(check, snapshot):
+    """One check's outcome; anything but a well-formed result counts as UNKNOWN."""
+    try:
+        result = KINDS[check["check"]][2](check, snapshot)
+    except Exception as exc:  # a checker bug must never pass a learner
+        return outcome(UNKNOWN, [f"判定中にエラーが起きました（{type(exc).__name__}）"])
+    if (not isinstance(result, dict) or result.get("result") not in (PASS, FAIL, UNKNOWN)
+            or not isinstance(result.get("messages"), list)):
+        return outcome(UNKNOWN, ["判定結果を読み取れませんでした"])
+    return result
+
+
 def evaluate(validation, snapshot):
     """Judge ``snapshot`` against an automatic validation.
 
-    A FAIL from any check wins over UNKNOWN: the step is certainly not done.
-    UNKNOWN never lets a step pass.
+    PASS only when every check explicitly passed. A FAIL from any check wins
+    over UNKNOWN: the step is certainly not done. UNKNOWN never passes.
     """
     if snapshot is None:
         return outcome(UNKNOWN, ["シーンを読み取れませんでした"])
     if snapshot.get("busy"):
         return outcome(UNKNOWN, ["操作の途中は判定しません。操作を確定してください"])
-    results = [KINDS[c["check"]][2](c, snapshot) for c in validation["checks"]]
-    for result in (FAIL, UNKNOWN):
-        hits = [r for r in results if r["result"] == result]
-        if hits:
-            messages = []
-            for r in hits:
-                messages.extend(m for m in r["messages"] if m not in messages)
-            return outcome(result, messages)
-    return outcome(PASS)
+    results = [_run(c, snapshot) for c in validation["checks"]]
+    if results and all(r["result"] == PASS for r in results):
+        return outcome(PASS)
+    worst = FAIL if any(r["result"] == FAIL for r in results) else UNKNOWN
+    messages = []
+    for r in results:
+        if r["result"] == worst:
+            messages.extend(m for m in r["messages"] if isinstance(m, str) and m not in messages)
+    return outcome(worst, messages or ["判定できませんでした"])

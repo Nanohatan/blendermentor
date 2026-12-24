@@ -2,7 +2,7 @@
 import secrets
 from threading import RLock
 
-from .checks import is_automatic
+from .checks import PASS, is_automatic
 from .errors import InvalidTransition, LessonError, StaleRevision
 from .loader import load_lesson
 
@@ -62,36 +62,47 @@ class Session:
                         steps=[s.title for s in self.lesson.steps], index=self.index,
                         done=sorted(self.done), auto=sorted(self.auto),
                         graded=is_automatic(step.validation),
-                        feedback=self.feedback if self._feedback_current() else None,
+                        feedback=({"result": self.feedback["result"],
+                                   "messages": self.feedback["messages"]}
+                                  if self._feedback_current() else None),
                         instruction=step.instruction,
                         explanation=step.explanation, shortcut=step.shortcut,
                         hints=step.hints[:shown], more=shown < len(step.hints))
 
+    # A grading token names one judgement opportunity: this session, this
+    # revision (any navigation, pause, restart or completion changes it) and
+    # this step. Results and auto-completion are only accepted for the
+    # current token, so a judgement made before the learner moved, restarted
+    # or completed the step can never complete it later.
+    def _token(self):
+        return (self.generation, self.revision, self.index)
+
+    def _open_for_grading(self):
+        return (self.state == "running" and self.index not in self.done
+                and is_automatic(self.lesson.steps[self.index].validation))
+
     def _feedback_current(self):
-        return (self.feedback is not None and self.state == "running"
-                and self.feedback["index"] == self.index)
+        return (self.feedback is not None and self.feedback["token"] == self._token()
+                and self._open_for_grading())
 
     def grading_target(self):
-        """(lesson, index, validation) of a step waiting for a scene check, else None."""
+        """(token, validation) of a step waiting for a scene check, else None."""
         with self.lock:
-            if self.state != "running" or self.index in self.done:
+            if not self._open_for_grading():
                 return None
-            step = self.lesson.steps[self.index]
-            if not is_automatic(step.validation):
-                return None
-            return self.lesson, self.index, step.validation
+            return self._token(), self.lesson.steps[self.index].validation
 
-    def set_feedback(self, lesson, index, result):
-        """Record a judgement made for (lesson, index); ignored if the learner moved on.
+    def set_feedback(self, token, result):
+        """Record a judgement for ``token``; ignored once the token is outdated.
 
         Feedback is not part of the revision: it changes as the learner works
         and must not make their next click stale. feedback_seq tells views
         to redraw.
         """
         with self.lock:
-            if lesson is not self.lesson or index != self.index or self.state != "running":
+            if token != self._token() or not self._open_for_grading():
                 return False
-            feedback = {"index": index, "result": result["result"],
+            feedback = {"token": token, "result": result["result"],
                         "messages": list(result["messages"])}
             if feedback != self.feedback:
                 self.feedback = feedback
@@ -160,13 +171,13 @@ class Session:
                 del self.hints[self.index]
         elif action in ("complete-step", "auto-complete"):
             if action == "auto-complete":
-                lesson, index = value
-                # Exactly the step that was judged, once: a stale or repeated
-                # result (learner moved, step already done) completes nothing.
-                if (lesson is not self.lesson or index != self.index or index in self.done
-                        or not is_automatic(steps[index].validation)):
-                    raise InvalidTransition("判定したステップから移動したため自動完了しません")
-                self.auto.add(index)
+                # Only the current token, and only after a PASS was recorded
+                # for it: a stale, repeated or never-passed judgement completes
+                # nothing. The revision bump below then retires the token.
+                if (value != self._token() or not self._feedback_current()
+                        or self.feedback["result"] != PASS):
+                    raise InvalidTransition("最新の判定で合格していないため自動完了しません")
+                self.auto.add(self.index)
             else:
                 self.auto.discard(self.index)
             self.done.add(self.index)

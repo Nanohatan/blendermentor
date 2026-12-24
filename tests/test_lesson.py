@@ -995,56 +995,125 @@ class GradingInterface(unittest.TestCase):
         self.assertEqual("fail", checks.evaluate(scene, {"flag": False})["result"])
         self.assertEqual("unknown", checks.evaluate(scene, {"flag": True})["result"])
 
+    def passed(self):
+        """Record a PASS for the current target and return its token."""
+        token, _ = self.s.grading_target()
+        self.assertTrue(self.s.set_feedback(token, checks.outcome(checks.PASS)))
+        return token
+
     def test_grading_target_only_for_open_automatic_steps(self):
-        lesson, index, validation = self.s.grading_target()
-        self.assertEqual((0, "scene"), (index, validation["type"]))
+        token, validation = self.s.grading_target()
+        self.assertEqual((0, "scene"), (token[2], validation["type"]))
         self.s.apply("pause")
         self.assertIsNone(self.s.grading_target())
         self.s.apply("resume")
         self.s.apply("select", 2)            # manual step
         self.assertIsNone(self.s.grading_target())
         self.s.apply("select", 0)
-        self.s.apply("auto-complete", (lesson, 0))
+        self.s.apply("auto-complete", self.passed())
         self.s.apply("select", 0)            # back to a completed step
         self.assertIsNone(self.s.grading_target())
 
-    def test_auto_complete_happens_once_for_the_judged_step(self):
-        lesson, index, _ = self.s.grading_target()
-        status = self.s.apply("auto-complete", (lesson, index))
+    def test_auto_complete_needs_a_recorded_pass_for_the_current_token(self):
+        token, _ = self.s.grading_target()
+        with self.assertRaises(errors.InvalidTransition):          # nothing recorded yet
+            self.s.apply("auto-complete", token)
+        self.s.set_feedback(token, checks.outcome(checks.FAIL, ["まだ"]))
+        with self.assertRaises(errors.InvalidTransition):          # recorded, but a FAIL
+            self.s.apply("auto-complete", token)
+        self.s.set_feedback(token, checks.outcome(checks.UNKNOWN, ["?"]))
+        with self.assertRaises(errors.InvalidTransition):
+            self.s.apply("auto-complete", token)
+        token = self.passed()
+        status = self.s.apply("auto-complete", token)
         self.assertEqual(([0], [0], 1), (status["done"], status["auto"], status["index"]))
-        for value in ((lesson, 0), (lesson, 2), (object(), 1)):
-            with self.subTest(value=value[1]), self.assertRaises(errors.InvalidTransition):
-                self.s.apply("auto-complete", value)
-        self.s.apply("select", 2)
-        with self.assertRaises(errors.InvalidTransition):  # manual steps never auto-complete
-            self.s.apply("auto-complete", (lesson, 2))
+        with self.assertRaises(errors.InvalidTransition):          # the same token twice
+            self.s.apply("auto-complete", token)
         self.assertEqual([0], self.s.status()["done"])
 
+    def test_a_pass_from_before_moving_away_is_void(self):
+        # Codex M2-01 #1: judge, move away, come back (and fail): the old PASS must not count.
+        token = self.passed()
+        self.s.apply("select", 1)
+        self.s.apply("select", 0)
+        with self.assertRaises(errors.InvalidTransition):
+            self.s.apply("auto-complete", token)
+        self.assertFalse(self.s.set_feedback(token, checks.outcome(checks.PASS)))
+
+    def test_a_pass_from_before_a_restart_is_void(self):
+        token = self.passed()
+        self.s.apply("complete-step")
+        for _ in range(7):
+            self.s.apply("complete-step")
+        self.s.apply("start")                 # same lesson object, progress cleared
+        self.assertEqual(token[2], self.s.grading_target()[0][2])
+        with self.assertRaises(errors.InvalidTransition):
+            self.s.apply("auto-complete", token)
+
+    def test_pause_and_hint_retire_the_token(self):
+        for action in (("pause", "resume"), ("hint",)):
+            token = self.passed()
+            for name in action:
+                self.s.apply(name)
+            with self.subTest(action=action), self.assertRaises(errors.InvalidTransition):
+                self.s.apply("auto-complete", token)
+
     def test_manual_completion_is_recorded_as_manual(self):
-        lesson = self.s.grading_target()[0]
         self.s.apply("complete-step")
         status = self.s.status()
         self.assertEqual(([0], []), (status["done"], status["auto"]))
-        self.s.apply("auto-complete", (lesson, 1))
+        self.s.apply("auto-complete", self.passed())   # step 1
         self.assertEqual([1], self.s.status()["auto"])
         self.s.apply("select", 1)
         self.s.apply("complete-step")         # completing again by hand overrides "auto"
         self.assertEqual([], self.s.status()["auto"])
 
     def test_feedback_is_kept_out_of_the_revision(self):
-        lesson, index, _ = self.s.grading_target()
+        token, _ = self.s.grading_target()
         rev, seq = self.s.revision, self.s.feedback_seq
-        result = {"result": "fail", "messages": ["まだです"]}
-        self.assertTrue(self.s.set_feedback(lesson, index, result))
-        self.assertTrue(self.s.set_feedback(lesson, index, result))
+        result = checks.outcome(checks.FAIL, ["まだです"])
+        self.assertTrue(self.s.set_feedback(token, result))
+        self.assertTrue(self.s.set_feedback(token, result))
         status = self.s.status()
         self.assertEqual((rev, seq + 1), (status["revision"], status["feedback_seq"]))
-        self.assertEqual("fail", status["feedback"]["result"])
+        self.assertEqual({"result": "fail", "messages": ["まだです"]}, status["feedback"])
         self.assertTrue(status["graded"])
         self.s.apply("select", 1)
         self.assertIsNone(self.s.status()["feedback"])
-        self.assertFalse(self.s.set_feedback(lesson, 0, result))      # learner moved on
-        self.assertFalse(self.s.set_feedback(object(), 1, result))     # another lesson
+        self.assertFalse(self.s.set_feedback(token, result))           # learner moved on
+
+    def test_old_feedback_does_not_reappear_on_a_completed_step(self):
+        # Codex M2-01 #4
+        token, _ = self.s.grading_target()
+        self.s.set_feedback(token, checks.outcome(checks.FAIL, ["まだです"]))
+        self.s.apply("complete-step")
+        self.s.apply("select", 0)
+        self.assertIsNone(self.s.status()["feedback"])
+
+    def test_malformed_check_results_never_pass(self):
+        # Codex M2-01 #2: only explicit PASS from every check passes.
+        def kind_returning(value):
+            def evaluate(data, snapshot):
+                if isinstance(value, Exception):
+                    raise value
+                return value
+            return (frozenset(), lambda d, p: None, evaluate)
+
+        scene_validation = {"type": "scene", "checks": [{"check": "odd"}]}
+        for value in (checks.outcome(None), None, {"result": "PASS", "messages": []},
+                      {"result": "pass"}, [], "pass", KeyError("location")):
+            with self.subTest(value=repr(value)[:40]), patch.dict(checks.KINDS, odd=kind_returning(value)):
+                self.assertEqual("unknown", checks.evaluate(scene_validation, {})["result"])
+        both = {"type": "scene", "checks": [{"check": "odd"}, {"check": "flag"}]}
+        with patch.dict(checks.KINDS, odd=kind_returning(None)):
+            self.assertEqual("unknown", checks.evaluate(both, {"flag": True})["result"])
+            self.assertEqual("fail", checks.evaluate(both, {"flag": False})["result"])
+
+    def test_non_string_check_names_are_invalid_lessons(self):
+        # Codex M2-01 #3
+        for name in ([], {}, 1, None):
+            with self.subTest(name=name), self.assertRaises(errors.InvalidLesson):
+                Session().apply("load", graded_sample({"type": "scene", "checks": [{"check": name}]}))
 
     def test_auto_complete_is_not_reachable_from_outside(self):
         with patch.object(server, "session", self.s):
