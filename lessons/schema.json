@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "title", "steps"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"$ref": "#/$defs/text"},
+    "title": {"$ref": "#/$defs/text"},
+    "difficulty": {"$ref": "#/$defs/text"},
+    "objectives": {"$ref": "#/$defs/list"},
+    "source": {
+      "type": "object", "required": ["type", "video_id"], "additionalProperties": false,
+      "properties": {"type": {"const": "youtube"}, "video_id": {"$ref": "#/$defs/text"}}
+    },
+    "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "list": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "step": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "title", "instruction"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "instruction": {"$ref": "#/$defs/text"},
+        "explanation": {"$ref": "#/$defs/text"},
+        "shortcut": {"$ref": "#/$defs/list"},
+        "hints": {"$ref": "#/$defs/list"},
+        "highlight": {"type": "object"},
+        "validation": {"type": "object", "required": ["type"], "properties": {"type": {"$ref": "#/$defs/text"}}},
+        "timestamp": {
+          "type": "object", "required": ["start", "end"], "additionalProperties": false,
+          "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "exclusiveMinimum": 0}}
+        }
+      }
+    }
+  }
+}
