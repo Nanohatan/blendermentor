@@ -15,7 +15,7 @@ MAX_SECONDS = 86400
 
 TIME = re.compile(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})")
 ARROW = re.compile(r"^\s*(\S+)\s+-->\s+(\S+)")
-TAG = re.compile(r"<[^>]*>")
+TAG = re.compile(r"<[^<>]*>")  # never spans another "<": linear on unclosed tags
 
 
 class SubtitleError(ValueError):
@@ -78,15 +78,19 @@ def parse(raw):
         text = _clean(lines[timing + 1:])
         if not text:
             continue
-        if cues and cues[-1].text == text and start <= cues[-1].end + 0.5:
-            cues[-1] = Cue(cues[-1].start, max(end, cues[-1].end), text)  # rolling duplicate
-            continue
         cues.append(Cue(start, end, text))
         if len(cues) > MAX_CUES:
             raise SubtitleError(f"字幕が多すぎます（{MAX_CUES}件まで）")
     if not cues:
         raise SubtitleError("字幕に時刻付きの文がありません")
-    return sorted(cues, key=lambda c: (c.start, c.end))
+    merged = []
+    for cue in sorted(cues, key=lambda c: (c.start, c.end)):
+        # Rolling captions repeat a line that overlaps or touches the last one.
+        if merged and merged[-1].text == cue.text and cue.start <= merged[-1].end + 0.5:
+            merged[-1] = Cue(merged[-1].start, max(cue.end, merged[-1].end), cue.text)
+        else:
+            merged.append(cue)
+    return merged
 
 
 def chunks(cues, target=90.0, gap=2.0):

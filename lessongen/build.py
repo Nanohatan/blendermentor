@@ -3,25 +3,24 @@
 
 - Steps keep their text; ids are made safe and unique.
 - A step's time range is kept only if it lies within the subtitles.
-- Scene checks are kept only if every number in them is said in the
-  subtitles of that step's time range (0 and 1 aside) and the add-on's
+- Scene checks are kept only if every value in them is said in the
+  subtitles inside that step's time range (grounding.py) and the add-on's
   own validation accepts them; otherwise the step is checked by hand.
 - The result is validated with the add-on's loader before it is returned.
 """
 import json
 import re
-import unicodedata
 
 from .addon_rules import checks, errors, loader
 from .codex import GenerationError
+from .grounding import unsupported
 
 MAX_TEXT = loader.MAX_TEXT
 MAX_LIST = loader.MAX_LIST
 MAX_STEPS = loader.MAX_STEPS
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
-NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
-IMPLICIT = {0.0, 1.0}  # "only this one", "back to zero": not numbers a subtitle must say
-MARGIN = 3.0           # seconds of subtitles around a step that may ground its numbers
+MARGIN = 3.0           # seconds a step's time range may reach beyond the subtitles
+MAX_EVIDENCE = 20.0    # a longer range cannot tell which words belong to the step
 MATCH_KEYS = ("type", "location", "rotation", "scale", "dimensions", "vertices", "faces")
 CHECK_KEYS = {"mode": ("mode",), "objects": ("match", "count"),
               "objects_at": ("match", "locations"), "selection": ("count", "match")}
@@ -36,22 +35,6 @@ def _text(value, limit=MAX_TEXT):
 
 def _texts(values):
     return [t for t in (_text(v) for v in (values if isinstance(values, list) else [])) if t][:MAX_LIST]
-
-
-def spoken_numbers(text):
-    text = unicodedata.normalize("NFKC", text).replace("−", "-")
-    return {float(n) for n in NUMBER.findall(text)}
-
-
-def numbers_in(value):
-    if type(value) in (int, float):
-        yield float(value)
-    elif isinstance(value, list):
-        for item in value:
-            yield from numbers_in(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from numbers_in(item)
 
 
 def _check(raw):
@@ -71,8 +54,8 @@ def _check(raw):
     return check
 
 
-def _validation(raw_checks, said, where, warnings):
-    """A scene validation grounded in ``said`` (numbers spoken), else manual."""
+def _validation(raw_checks, evidence, where, warnings):
+    """A scene validation backed by ``evidence`` (the step's subtitle text), else manual."""
     manual = {"type": "manual"}
     if not isinstance(raw_checks, list) or not raw_checks:
         return manual
@@ -80,13 +63,13 @@ def _validation(raw_checks, said, where, warnings):
     if None in built:
         warnings.append(f"{where}: 対応していない判定があるため手動確認にしました")
         return manual
-    if said is None:
-        warnings.append(f"{where}: 字幕の時刻がないため判定の根拠を確かめられず、手動確認にしました")
+    if evidence is None:
+        warnings.append(f"{where}: 判定の根拠になる字幕の区間を特定できないため、手動確認にしました")
         return manual
-    unsaid = sorted({n for c in built for n in numbers_in(c) if n not in IMPLICIT and n not in said})
+    unsaid = [problem for c in built for problem in unsupported(c, evidence)]
     if unsaid:
-        shown = "、".join(f"{n:g}" for n in unsaid[:5])
-        warnings.append(f"{where}: 字幕にない数値（{shown}）を含むため手動確認にしました")
+        shown = "、".join(unsaid[:5])
+        warnings.append(f"{where}: 字幕で確かめられない値（{shown}）を含むため手動確認にしました")
         return manual
     validation = {"type": "scene", "checks": built}
     try:
@@ -129,17 +112,16 @@ def build(answer, video_id, lesson_id, cues, title=None):
             if values:
                 step[key] = values
         start, end = raw.get("start"), raw.get("end")
-        said = None
+        evidence = None
         if (type(start) in (int, float) and type(end) in (int, float)
                 and first - MARGIN <= start < end <= last + MARGIN):
             step["timestamp"] = {"start": max(0, start), "end": end}
-            said = set()
-            for cue in cues:
-                if cue.end >= start - MARGIN and cue.start <= end + MARGIN:
-                    said |= spoken_numbers(cue.text)
+            # Only words said inside the step's own range back its checks.
+            if end - start <= MAX_EVIDENCE:
+                evidence = "\n".join(c.text for c in cues if c.end > start and c.start < end)
         else:
             warnings.append(f"{where}: 字幕の範囲にない時刻のため、動画の区間を付けませんでした")
-        step["validation"] = _validation(raw.get("checks"), said, where, warnings)
+        step["validation"] = _validation(raw.get("checks"), evidence, where, warnings)
         steps.append(step)
     lesson = {"schema_version": 1, "id": lesson_id,
               "title": _text(title) or _text(answer.get("title")) or "生成した教材",

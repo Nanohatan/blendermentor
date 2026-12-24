@@ -144,8 +144,8 @@ class Build(unittest.TestCase):
         answer["steps"][1]["checks"][0]["match"]["vertices"] = 8                 # never said
         lesson, warnings = build(answer, "M4testVideo", "gen", self.cues)
         self.assertEqual(["scene", "manual", "manual"], [s["validation"]["type"] for s in lesson["steps"]])
-        self.assertTrue(any("1.5" in w for w in warnings))
-        self.assertTrue(any("8" in w for w in warnings))
+        self.assertTrue(any("位置 1.5" in w for w in warnings))
+        self.assertTrue(any("頂点数 8" in w for w in warnings))
 
     def test_numbers_from_another_part_of_the_video_do_not_count(self):
         answer = json.loads(json.dumps(GOOD))
@@ -168,6 +168,10 @@ class Build(unittest.TestCase):
     def test_invalid_kind_values_are_manual(self):
         answer = json.loads(json.dumps(GOOD))
         answer["steps"][0]["checks"] = [check("mode", mode="rm -rf /")]
+        lesson, warnings = build(answer, "M4testVideo", "gen", self.cues)
+        self.assertEqual("manual", lesson["steps"][0]["validation"]["type"])
+        self.assertTrue(warnings)
+        answer["steps"][0]["checks"] = [check("objects", count=1, match=match(type="MESH", scale=[1, 1, 0.05, 0.05]))]
         lesson, warnings = build(answer, "M4testVideo", "gen", self.cues)
         self.assertEqual("manual", lesson["steps"][0]["validation"]["type"])
         self.assertTrue(any("形式" in w for w in warnings))
@@ -266,6 +270,68 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(0, self.run_cli("--print-prompt"))
         self.assertFalse(self.log.exists())
         self.assertFalse(self.out.exists())
+
+
+class CodexM4Review(unittest.TestCase):
+    """Codex review of M4 (c30e715): grounding, publishing, subtitle parsing."""
+
+    def setUp(self):
+        self.cues = subtitles.parse(SRT.read_bytes())
+
+    def kept(self, checks, start=5, end=9, cues=None):
+        answer = {"title": "t", "objectives": [], "steps": [step(1, start, end, checks)]}
+        lesson, _ = build(answer, "M4testVideo", "gen", cues or self.cues)
+        return lesson["steps"][0]["validation"]["type"] == "scene"
+
+    def test_values_nobody_said_are_not_kept(self):
+        self.assertFalse(self.kept([check("mode", mode="EDIT_MESH")]))         # mode never named
+        self.assertFalse(self.kept([check("selection", count=0)]))             # 0 never said
+        self.assertFalse(self.kept([check("objects", count=2, match=match(type="MESH"))]))
+        self.assertFalse(self.kept([check("objects", count=1, match=match(type="CAMERA"))]))
+        self.assertFalse(self.kept([check("objects_at", match=match(type="MESH"),
+                                          locations=[[0, 0, 0], [1, 0, 0]])]))
+        self.assertTrue(self.kept([check("selection", count=1)]))              # "1つ選んで"
+
+    def test_units_and_signs(self):
+        cues = subtitles.parse("1\n00:00:01,000 --> 00:00:09,000\n厚さ 5 cm、角度は 90 度、マイナス 2 だけ X に動かし、2 個並べます\n")
+        self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[5, 5, 5]))], 1, 9, cues))
+        self.assertFalse(self.kept([check("objects", count=2, match=match(dimensions=[0.05, 0.05, 0.05]))], 1, 9, cues))
+        self.assertFalse(self.kept([check("objects", count=2, match=match(location=[2, 0, 0]))], 1, 9, cues))
+        self.assertTrue(self.kept([check("objects", count=2, match=match(location=[-2, 0, 0]))], 1, 9, cues))
+        self.assertTrue(self.kept([check("objects", count=2, match=match(rotation=[0, 0, 90]))], 1, 9, cues))
+        self.assertFalse(self.kept([check("objects", count=90, match=match(type="MESH"))], 1, 9, cues))
+
+    def test_numbers_from_the_next_step_do_not_count(self):
+        dims = check("objects", count=1, match=match(dimensions=[2, 2, 0.1]))   # said at 10-14 s
+        self.assertFalse(self.kept([dims], 5, 9))
+        self.assertTrue(self.kept([dims], 10, 14))
+        self.assertFalse(self.kept([dims], 1, 24))                             # a vague, wide range
+
+    def test_an_output_created_meanwhile_is_kept(self):
+        from lessongen.__main__ import write_atomically
+        folder = Path(tempfile.mkdtemp(prefix="lessongen-race-"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(folder)]))
+        target = folder / "out.json"
+        target.write_text("THEIRS")
+        with self.assertRaises(GenerationError):
+            write_atomically(target, "MINE")
+        self.assertEqual("THEIRS", target.read_text())
+        self.assertEqual(["out.json"], os.listdir(folder))
+        write_atomically(target, "MINE", replace=True)
+        self.assertEqual("MINE", target.read_text())
+
+    def test_unclosed_tags_are_parsed_quickly(self):
+        import time
+        raw = "1\n00:00:01,000 --> 00:00:02,000\n" + "<" * 1_000_000 + "\n"
+        started = time.monotonic()
+        subtitles.parse(raw.encode())
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_repeated_text_far_apart_is_kept(self):
+        raw = ("1\n00:01:40,000 --> 00:01:45,000\n同じ文\n\n2\n00:00:01,000 --> 00:00:03,000\n同じ文\n\n"
+               "3\n00:00:03,200 --> 00:00:05,000\n同じ文\n")
+        cues = subtitles.parse(raw)
+        self.assertEqual([(1.0, 5.0), (100.0, 105.0)], [(c.start, c.end) for c in cues])
 
 
 if __name__ == "__main__":

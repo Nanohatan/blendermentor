@@ -32,16 +32,26 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def write_atomically(path, text):
-    """Replace ``path`` only once the whole file is written."""
+def write_atomically(path, text, replace=False):
+    """Publish ``path`` only once the whole file is written.
+
+    Without ``replace`` the file is published with a hard link, which fails
+    if ``path`` appeared meanwhile (another run, another user), so an
+    existing lesson is never overwritten.
+    """
     handle, temp = tempfile.mkstemp(prefix=".lessongen-", suffix=".json", dir=path.parent)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(text)
-        os.replace(temp, path)
-    except BaseException:
+        if replace:
+            os.replace(temp, path)
+        else:
+            try:
+                os.link(temp, path)
+            except FileExistsError as exc:
+                raise GenerationError(f"{path} が生成中に作られたため書き出しませんでした") from exc
+    finally:
         Path(temp).unlink(missing_ok=True)
-        raise
 
 
 def main(argv=None):
@@ -61,7 +71,7 @@ def main(argv=None):
             return 0
         answer = run(prompt, codex=args.codex, model=args.model, timeout=args.timeout)
         lesson, warnings = build(answer, video_id, args.id or f"youtube-{video_id}", cues, args.title)
-        write_atomically(args.out, json.dumps(lesson, ensure_ascii=False, indent=2) + "\n")
+        write_atomically(args.out, json.dumps(lesson, ensure_ascii=False, indent=2) + "\n", args.replace)
     except (ValueError, GenerationError) as exc:  # SubtitleError is a ValueError
         print(f"教材を作れませんでした: {exc}", file=sys.stderr)
         return 1
