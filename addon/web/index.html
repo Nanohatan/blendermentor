@@ -1108,6 +1108,7 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
         <span id="sceneStatus">Connecting to Blender...</span>
       </div>
 
+      <button id="lessonToggle" aria-expanded="false">レッスン</button>
       <div class="header-actions">
         <div class="settings-wrapper">
           <button id="btnSettings" class="btn-icon" title="Audio & Voice Settings">
@@ -1151,6 +1152,13 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
       </div>
     </header>
 
+    <section hidden id="lesson" lang="ja">
+      <label>教材JSONを選択　<input type="file" accept=".json" id="lessonFile"></label>
+      <p role="alert" id="lessonError"></p>
+      <article id="lessonBody"></article>
+    </section>
+    <link rel="stylesheet" href="/lesson.css">
+    <script defer src="/lesson.js"></script>
     <!-- Dual-Column Workspace -->
     <div class="workspace" id="workspace">
 
@@ -2022,6 +2030,7 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
 
     // Global keyboard navigation & dictation: Alt + Arrow keys (or plain Left/Right when not typing)
     window.addEventListener("keydown", (e) => {
+      if (!document.getElementById("lesson").hidden && e.key !== "Escape") return;
       const activeEl = document.activeElement;
       const isTyping = activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.isContentEditable);
 
@@ -2549,8 +2558,8 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
       window.speechSynthesis.speak(utterAi);
     }
 
-    function speakStep(step, idx) {
-      if (!window.speechSynthesis || !step || ttsMode === "off") return;
+    function speakStep(step, idx, lessonMode = false) {
+      if (!window.speechSynthesis || !step || (!lessonMode && ttsMode === "off")) return;
       window.speechSynthesis.cancel();
 
       if (!selectedVoice && availableVoices.length > 0) {
@@ -2566,7 +2575,7 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
       }
 
       // If this is the last step, add the completion message
-      const isLastStep = appState.steps && idx === appState.steps.length - 1;
+      const isLastStep = !lessonMode && appState.steps && idx === appState.steps.length - 1;
       if (isLastStep) {
         textToSpeak += `. This is the last step. Hope you've achieved what you wanted!`;
       }
