@@ -66,6 +66,9 @@ class Session:
                         feedback=({"result": self.feedback["result"],
                                    "messages": self.feedback["messages"]}
                                   if self._feedback_current(exact=False) else None),
+                        video_id=self.lesson.source["video_id"] if self.lesson.source else None,
+                        segment=([step.timestamp["start"], step.timestamp["end"]]
+                                 if self.lesson.source and step.timestamp else None),
                         instruction=step.instruction,
                         explanation=step.explanation, shortcut=step.shortcut,
                         hints=step.hints[:shown], more=shown < len(step.hints))

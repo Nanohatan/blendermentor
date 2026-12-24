@@ -6,6 +6,7 @@ from ..ui.highlight_targets import INJECTABLE_CLASS_MAP, REGION_TARGET_MAP, SPAC
 from .checks import CheckError, parse_validation
 from .errors import InvalidLesson
 from .models import Lesson, Step
+from .video import is_segment, is_video_id
 
 # Size limits keep the Blender panel cheap to draw (every line is a widget
 # built on the main thread); schema.json states the same numbers.
@@ -77,7 +78,8 @@ def load_lesson(raw):
     if "source" in data:
         src = data["source"]
         _require(isinstance(src, dict) and set(src) == {"type", "video_id"}
-                 and src["type"] == "youtube" and _text(src["video_id"]), "source")
+                 and src["type"] == "youtube", "source")
+        _require(is_video_id(src["video_id"]), "source.video_id（11文字の動画ID）")
     _require(isinstance(data.get("steps"), list) and 0 < len(data["steps"]) <= MAX_STEPS, "steps")
     steps, ids = [], set()
     for index, item in enumerate(data["steps"]):
@@ -93,10 +95,7 @@ def load_lesson(raw):
             except CheckError as exc:
                 _require(False, exc.path)
         if "timestamp" in step:
-            ts = step["timestamp"]
-            _require(isinstance(ts, dict) and set(ts) == {"start", "end"}
-                     and all(type(v) in (float, int) for v in ts.values())
-                     and 0 <= ts["start"] < ts["end"], path + ".timestamp")
+            _require(is_segment(step["timestamp"]), path + ".timestamp（0 <= start < end <= 86400 秒）")
         steps.append(Step(**step))
     lesson["steps"] = tuple(steps)
     return Lesson(**lesson)

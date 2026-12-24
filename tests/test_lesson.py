@@ -48,6 +48,7 @@ with patch.dict(sys.modules, {package.__name__: package, **FAKE_BLENDER}):
     state_module = importlib.import_module(package.__name__ + ".lesson.state")
     errors = importlib.import_module(package.__name__ + ".lesson.errors")
     checks = importlib.import_module(package.__name__ + ".lesson.checks")
+    video = importlib.import_module(package.__name__ + ".lesson.video")
     monitor_module = importlib.import_module(package.__name__ + ".lesson.monitor")
     scene_module = importlib.import_module(package.__name__ + ".lesson.scene")
     Session = type(server.session)
@@ -370,6 +371,9 @@ STEP_CHANGES = [
     {"timestamp": {"start": 0, "end": 1}}, {"timestamp": {"start": -1, "end": 1}},
     {"timestamp": {"start": 0, "end": 0}}, {"timestamp": {"start": True, "end": 2}},
     {"timestamp": {"start": 0, "end": 1, "x": 2}}, {"timestamp": {"start": 0}},
+    {"timestamp": {"start": 12.5, "end": 34.25}}, {"timestamp": {"start": 0, "end": 86400}},
+    {"timestamp": {"start": 0, "end": 86401}}, {"timestamp": {"start": 0, "end": 10 ** 400}},
+    {"timestamp": {"start": "0", "end": 3}}, {"timestamp": [0, 3]},
     {"highlight": None}, {"highlight": {}}, {"highlight": {"level": "area"}},
     {"highlight": {"level": "area", "space": "VIEW_3D", "target": "viewport"}},
     {"highlight": {"level": "area", "space": ["x"]}}, {"highlight": {"level": "area", "space": "view_3d"}},
@@ -390,6 +394,12 @@ LESSON_CHANGES = [
     {"difficulty": "beginner"}, {"source": {}}, {"source": {"type": "youtube", "video_id": "abc"}},
     {"source": {"type": "vimeo", "video_id": "abc"}},
     {"source": {"type": "youtube", "video_id": "abc", "t": 1}}, {"extra": 1},
+    {"source": {"type": "youtube", "video_id": "M3testVideo"}},
+    {"source": {"type": "youtube", "video_id": "M3testVide"}},
+    {"source": {"type": "youtube", "video_id": "M3testVideo1"}},
+    {"source": {"type": "youtube", "video_id": "M3test/ideo"}},
+    {"source": {"type": "youtube", "video_id": "https://youtu.be/M3testVideo"}},
+    {"source": {"type": "youtube", "video_id": 12345678901}},
     {"title": "t" * 1001}, {"objectives": ["o"] * 21},
     {"steps": [{"id": str(i), "title": "t", "instruction": "i"} for i in range(200)]},
     {"steps": [{"id": str(i), "title": "t", "instruction": "i"} for i in range(201)]},
@@ -2067,3 +2077,74 @@ class CodexM206Review(unittest.TestCase):
         self.assertNotIn("追加してください", text)
         self.assertIn("ちょうど1個", text)
         self.assertIn("条件に合っているもの: Cube.001、Cube.002", text)
+
+
+VIDEO_ID = "M3testVideo"
+
+
+def video_lesson(**segments):
+    data = json.loads(SAMPLE)
+    data["source"] = {"type": "youtube", "video_id": VIDEO_ID}
+    for i, segment in segments.items():
+        data["steps"][int(i[1:])]["timestamp"] = segment
+    return json.dumps(data, ensure_ascii=False)
+
+
+class VideoReferences(unittest.TestCase):
+    """M3-01: YouTube URLs, video IDs and second ranges."""
+
+    def test_urls_that_name_a_video(self):
+        for url in ("https://www.youtube.com/watch?v=M3testVideo",
+                    "https://youtube.com/watch?v=M3testVideo&t=42s&list=PL1",
+                    "http://m.youtube.com/watch?v=M3testVideo",
+                    "https://youtu.be/M3testVideo?t=10",
+                    "https://www.youtube.com/embed/M3testVideo",
+                    "https://www.youtube-nocookie.com/embed/M3testVideo?start=3",
+                    "https://www.youtube.com/shorts/M3testVideo/",
+                    "https://www.youtube.com/live/M3testVideo",
+                    "  https://youtu.be/M3testVideo  "):
+            with self.subTest(url=url):
+                self.assertEqual(VIDEO_ID, video.video_id_from_url(url))
+
+    def test_urls_that_do_not(self):
+        for url in ("https://www.youtube.com/watch?v=short", "https://www.youtube.com/watch",
+                    "https://www.youtube.com/watch?v=M3testVideo&v=Otherrrrrrr",
+                    "https://evil.example/watch?v=M3testVideo",
+                    "https://www.youtube.com.evil.example/watch?v=M3testVideo",
+                    "https://user@www.youtube.com/watch?v=M3testVideo",
+                    "https://www.youtube.com:8443/watch?v=M3testVideo",
+                    "javascript:alert(1)//youtu.be/M3testVideo",
+                    "ftp://youtu.be/M3testVideo", "https://youtu.be/M3testVideo/extra",
+                    "https://www.youtube.com/channel/UCxxxxxxxxxx", "M3testVideo", "",
+                    "https://youtu.be/M3test Video", None, 42, "https://youtu.be/" + "a" * 3000):
+            with self.subTest(url=url if not isinstance(url, str) else url[:60]), self.assertRaises(ValueError):
+                video.video_id_from_url(url)
+
+    def test_segments_and_clock(self):
+        self.assertTrue(video.is_segment({"start": 0, "end": 0.5}))
+        for bad in ({"start": 1, "end": 1}, {"start": -1, "end": 2}, {"start": 0, "end": float("inf")},
+                    {"start": True, "end": 2}, {"start": 0, "end": 86400.5}, {"start": 0}):
+            self.assertFalse(video.is_segment(bad), bad)
+        self.assertEqual(["0:00", "0:12", "1:02", "1:02:05"],
+                         [video.clock(v) for v in (0, 12.9, 62, 3725)])
+
+    def test_status_names_the_video_and_the_segment_of_the_step(self):
+        s = Session()
+        s.apply("load", video_lesson(s0={"start": 12, "end": 34.5}))
+        s.apply("start")
+        status = s.status()
+        self.assertEqual((VIDEO_ID, [12, 34.5]), (status["video_id"], status["segment"]))
+        s.apply("select", 1)                      # a step without a segment
+        self.assertEqual((VIDEO_ID, None), (s.status()["video_id"], s.status()["segment"]))
+        plain = Session()
+        plain.apply("load", SAMPLE)
+        plain.apply("start")
+        self.assertEqual((None, None), (plain.status()["video_id"], plain.status()["segment"]))
+
+    def test_a_segment_without_a_video_is_not_offered(self):
+        data = json.loads(SAMPLE)
+        data["steps"][0]["timestamp"] = {"start": 1, "end": 2}
+        s = Session()
+        s.apply("load", json.dumps(data))
+        s.apply("start")
+        self.assertIsNone(s.status()["segment"])

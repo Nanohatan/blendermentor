@@ -12,7 +12,7 @@
     "objectives": {"$ref": "#/$defs/list"},
     "source": {
       "type": "object", "required": ["type", "video_id"], "additionalProperties": false,
-      "properties": {"type": {"const": "youtube"}, "video_id": {"$ref": "#/$defs/text"}}
+      "properties": {"type": {"const": "youtube"}, "video_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{11}$"}}
     },
     "steps": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"$ref": "#/$defs/step"}}
   },
@@ -122,7 +122,8 @@
         "validation": {"$ref": "#/$defs/validation"},
         "timestamp": {
           "type": "object", "required": ["start", "end"], "additionalProperties": false,
-          "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "exclusiveMinimum": 0}}
+          "properties": {"start": {"type": "number", "minimum": 0, "maximum": 86400},
+                         "end": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400}}
         }
       }
     }
