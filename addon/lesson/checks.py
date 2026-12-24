@@ -53,7 +53,23 @@ def require(condition, path):
 
 
 def is_number(value):
-    return type(value) in (int, float) and math.isfinite(value) and abs(value) <= MAX_COORD
+    """A finite JSON number within ±MAX_COORD (huge integers never reach float())."""
+    if type(value) is int:
+        return abs(value) <= MAX_COORD
+    return type(value) is float and math.isfinite(value) and abs(value) <= MAX_COORD
+
+
+def is_reading(value):
+    """A measured vector from the snapshot: three finite floats."""
+    return (isinstance(value, (list, tuple)) and len(value) == 3
+            and all(type(v) in (int, float) and math.isfinite(v) for v in value))
+
+
+def within(actual, wanted, limit, gap=None):
+    """|actual - wanted| <= limit, forgiving float rounding at the boundary
+    (1.01 vs 1 with tolerance 0.01 is a pass)."""
+    gap = abs(actual - wanted) if gap is None else gap
+    return gap <= limit + 1e-9 * max(1.0, abs(actual), abs(wanted))
 
 
 def is_count(value):
@@ -202,9 +218,12 @@ def differences(obj, match):
         rotation = key == "rotation"
         limit = angle_tol if rotation else tol
         unit = "°" if rotation else ""
+        if not is_reading(obj.get(key)):
+            unknown = True  # a missing or NaN reading is "cannot judge", never a match
+            continue
         for axis, actual, wanted in zip(AXES, obj[key], match[key]):
-            gap = angle_gap(actual, wanted) if rotation else abs(actual - wanted)
-            if gap > limit:
+            gap = angle_gap(actual, wanted) if rotation else None
+            if not within(actual, wanted, limit, gap):
                 diffs.append(f"{label} {axis} が {fmt(actual)}{unit}"
                              f"（目標: {fmt(wanted)}{unit} ±{fmt(limit)}{unit}）")
     for extra in MATCH_TESTS:
@@ -239,7 +258,7 @@ def _parse_objects_at(data, path):
         require(type(data["exact"]) is bool, path + ".exact")
 
 
-UNKNOWN_SHAPE = "編集モード中はメッシュの形を判定できません"
+UNKNOWN_SHAPE = "今は判定できません（編集モード中か、読み取れない値があります）"
 
 
 def objects_check(data, snapshot):
@@ -259,28 +278,29 @@ kind("objects", {"match", "count"})(objects_check)
 
 
 def assign(locations, objects, tol):
-    """Locations that cannot each get a distinct object within ``tol`` (empty: all placed)."""
-    def near(obj, point):
-        return all(abs(a - b) <= tol for a, b in zip(obj["location"], point))
+    """Locations left without an object of their own (empty: every spot is taken).
 
-    used = set()
+    Maximum bipartite matching by augmenting paths (Kuhn): polynomial even
+    with 20 overlapping spots, and when objects are too few only the spots
+    a maximum matching leaves free are reported, not the correctly placed ones.
+    Objects must have valid locations (checked by the caller).
+    """
+    near = [[j for j, obj in enumerate(objects)
+             if all(within(a, b, tol) for a, b in zip(obj["location"], point))]
+            for point in locations]
+    owner = {}  # object index -> spot index
 
-    def place(i):
-        if i == len(locations):
-            return True
-        for j, obj in enumerate(objects):
-            if j not in used and near(obj, locations[i]):
-                used.add(j)
-                if place(i + 1):
+    def augment(i, seen):
+        for j in near[i]:
+            if j not in seen:
+                seen.add(j)
+                if j not in owner or augment(owner[j], seen):
+                    owner[j] = i
                     return True
-                used.discard(j)
         return False
 
-    if place(0):
-        return []
-    empty = [p for p in locations if not any(near(o, p) for o in objects)]
-    # Every spot has a candidate but two spots compete for one object.
-    return empty or list(locations)
+    taken = {i for i in range(len(locations)) if augment(i, set())}
+    return [p for i, p in enumerate(locations) if i not in taken]
 
 
 def objects_at_check(data, snapshot):
@@ -291,8 +311,8 @@ def objects_at_check(data, snapshot):
     """
     match = data["match"]
     found, unknown = matching(snapshot["objects"], match)
-    if unknown:
-        return outcome(UNKNOWN, [UNKNOWN_SHAPE])
+    if unknown or not all(is_reading(o.get("location")) for o in found):
+        return outcome(UNKNOWN, [UNKNOWN_SHAPE if unknown else "位置を読み取れませんでした"])
     locations = data["locations"]
     messages = []
     if data.get("exact", True) and len(found) != len(locations):
@@ -327,7 +347,7 @@ MODE_NAMES = {"OBJECT": "オブジェクトモード", "EDIT_MESH": "編集モ�
 
 
 def _parse_mode(data, path):
-    require(data.get("mode") in MODE_NAMES, path + ".mode")
+    require(isinstance(data.get("mode"), str) and data["mode"] in MODE_NAMES, path + ".mode")
 
 
 def mode_check(data, snapshot):

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -1323,7 +1324,7 @@ class MeshChecks(unittest.TestCase):
         editing = obj(mesh=None)
         result = judge(self.CUBE, snapshot=scene(editing, mode="EDIT_MESH"))
         self.assertEqual("unknown", result["result"])
-        self.assertIn("編集モード", result["messages"][0])
+        self.assertIn("編集モード中", result["messages"][0])
         selection = {"check": "selection", "count": 1, "match": {"type": "MESH", "faces": 6}}
         self.assertEqual("unknown", judge(selection, snapshot=scene(dict(editing, selected=True)))["result"])
         at = {"check": "objects_at", "match": {"type": "MESH", "faces": 6}, "locations": [[0, 0, 0]]}
@@ -1337,3 +1338,65 @@ class MeshChecks(unittest.TestCase):
     def test_non_mesh_objects_never_match_counts(self):
         loose = {"check": "objects", "match": {"faces": 6}, "count": 1}
         self.assertEqual("fail", judge(loose, snapshot=scene(obj(type="EMPTY")))["result"])
+
+
+class CodexM2TransformReview(unittest.TestCase):
+    """Codex review of M2-02/03 (aa32f56)."""
+
+    def test_overlapping_spots_are_judged_quickly(self):
+        spots = [[i * 0.001, 0, 0] for i in range(20)]
+        pieces = [obj(f"P{i}", location=(0.005, 0, 0)) for i in range(19)]
+        check = {"check": "objects_at", "match": {"type": "MESH", "tolerance": 0.5},
+                 "locations": spots, "exact": False}
+        started = time.monotonic()
+        self.assertEqual("fail", judge(check, snapshot=scene(*pieces))["result"])
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_missing_or_nan_readings_are_unknown(self):
+        check = {"check": "objects", "match": {"location": [1, 0, 0]}, "count": 1}
+        for location in ([], [float("nan"), 0, 0], None, [1, 0]):
+            with self.subTest(location=location):
+                bad = dict(obj(), location=location)
+                self.assertEqual("unknown", judge(check, snapshot=scene(bad))["result"])
+        at = {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[0, 0, 0]]}
+        self.assertEqual("unknown", judge(at, snapshot=scene(dict(obj(), location=[])))["result"])
+        selected = {"check": "selection", "match": {"location": [1, 0, 0]}}
+        bad = dict(obj(selected=True), location=[float("nan")] * 3)
+        self.assertEqual("unknown", judge(selected, snapshot=scene(bad))["result"])
+
+    def test_exact_boundary_passes(self):
+        for target, actual in ((1, 1.01), (1, 0.99), (-1, -1.01), (0.85, 0.86), (1000.5, 1000.51)):
+            check = {"check": "objects", "match": {"location": [target, 0, 0]}, "count": 1}
+            with self.subTest(actual=actual):
+                self.assertEqual("pass", judge(check, snapshot=scene(obj(location=(actual, 0, 0))))["result"])
+        check = {"check": "objects", "match": {"location": [1, 0, 0]}, "count": 1}
+        self.assertEqual("fail", judge(check, snapshot=scene(obj(location=(1.0101, 0, 0))))["result"])
+        spin = {"check": "objects", "match": {"rotation": [0, 0, 90]}, "count": 1}
+        self.assertEqual("pass", judge(spin, snapshot=scene(obj(rotation=(0, 0, 91))))["result"])
+        at = {"check": "objects_at", "match": {"type": "MESH"}, "locations": [[1, 0, 0]]}
+        self.assertEqual("pass", judge(at, snapshot=scene(obj(location=(1.01, 0, 0))))["result"])
+
+    def test_only_unplaced_spots_are_reported(self):
+        spots = [[0, 0, 0], [0.01, 0, 0], [2, 0, 0], [3, 0, 0]]
+        pieces = [obj(f"L{x}", location=(x, 0, 0)) for x in (0, 2, 3)]
+        check = {"check": "objects_at", "match": {"type": "MESH"}, "locations": spots}
+        result = judge(check, snapshot=scene(*pieces))
+        self.assertEqual("fail", result["result"])
+        placed = [m for m in result["messages"] if m.startswith("次の位置")]
+        self.assertEqual(1, len(placed))
+        self.assertNotIn("(2, 0, 0)", placed[0])
+        self.assertNotIn("(3, 0, 0)", placed[0])
+
+    def test_bad_mode_values_are_invalid_lessons(self):
+        for mode in ([], {}, None, 1):
+            validation = {"type": "scene", "checks": [{"check": "mode", "mode": mode}]}
+            with self.subTest(mode=mode), self.assertRaises(errors.InvalidLesson):
+                Session().apply("load", graded_sample(validation))
+
+    def test_huge_integers_are_invalid_lessons(self):
+        for key in ("location", "scale", "rotation", "dimensions", "tolerance"):
+            value = 10 ** 400 if key == "tolerance" else [10 ** 400, 1, 1]
+            match = {"type": "MESH", key: value}
+            validation = {"type": "scene", "checks": [{"check": "objects", "match": match, "count": 1}]}
+            with self.subTest(key=key), self.assertRaises(errors.InvalidLesson):
+                Session().apply("load", graded_sample(validation))
