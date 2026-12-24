@@ -1792,3 +1792,79 @@ class PanelFeedback(unittest.TestCase):
         with patch.object(navigator, "session", fresh):
             navigator.draw_lesson(layout, 400)
         self.assertIn("脚が3本です", layout.sink["labels"])
+
+
+class CodexM205Review(unittest.TestCase):
+    """Codex review of M2-05 (91ef662)."""
+
+    def test_loading_another_file_pauses_the_lesson(self):
+        fresh = Session()
+        fresh.apply("load", graded_sample({"type": "scene", "checks": [MonitorRules.CHECK]}))
+        fresh.apply("start")
+        watcher = monitor_module.Monitor(fresh, lambda: None)
+        watcher.passing_since = ((None,), 0)
+        with patch.object(navigator, "session", fresh), patch.object(navigator, "monitor", watcher):
+            navigator._on_load_pre(None)
+            self.assertEqual("paused", fresh.status()["state"])
+            self.assertIsNone(watcher.passing_since)
+            self.assertIsNone(fresh.grading_target())
+            with patch("builtins.print"):
+                navigator._on_load_pre(None)          # already paused: nothing happens
+        self.assertTrue(navigator._on_load_pre._bpy_persistent)
+
+    def test_load_handler_is_registered_and_removed(self):
+        handlers = navigator.bpy.app.handlers
+        handlers.load_pre = []
+        navigator.bpy.app.timers.is_registered.return_value = False
+        navigator.register()
+        navigator.register()
+        self.assertEqual([navigator._on_load_pre], handlers.load_pre)
+        navigator.bpy.app.timers.is_registered.return_value = True
+        navigator.unregister()
+        self.assertEqual([], handlers.load_pre)
+
+    def test_mesh_shared_with_an_edited_object_is_not_read(self):
+        shared = FakeObject("Linked")
+        shared.data.is_editmode = True                 # Alt+D duplicate edited through another object
+        snap = scene_module.capture(fake_context([shared]))
+        self.assertIsNone(snap["objects"][0]["mesh"])
+
+    def test_busy_skips_reading_the_scene(self):
+        cube = FakeObject("Cube")
+        cube.visible_get = MagicMock(return_value=True)
+        snap = scene_module.capture(fake_context([cube], modal=["TRANSFORM_OT_translate"]))
+        self.assertTrue(snap["busy"])
+        cube.visible_get.assert_not_called()
+
+    def test_scanning_stops_early(self):
+        calls = []
+
+        class Counted(FakeObject):
+            def visible_get(self, view_layer=None):
+                calls.append(1)
+                return self.visible
+        shown = [Counted(f"V{i}", counts=(0, 0)) for i in range(scene_module.MAX_OBJECTS + 50)]
+        self.assertIsNone(scene_module.capture(fake_context(shown)))
+        self.assertEqual(scene_module.MAX_OBJECTS + 1, len(calls))
+        calls.clear()
+        hidden = [Counted(f"H{i}", visible=False) for i in range(scene_module.MAX_SCANNED + 50)]
+        self.assertIsNone(scene_module.capture(fake_context(hidden)))
+        self.assertEqual(scene_module.MAX_SCANNED, len(calls))
+
+    def test_same_judgement_does_not_bump_feedback_seq(self):
+        fresh = Session()
+        fresh.apply("load", graded_sample({"type": "scene", "checks": [MonitorRules.CHECK]}))
+        fresh.apply("start")
+        clock = Clock()
+        snapshot = scene(obj(location=(0, 0, 0)))
+        watcher = monitor_module.Monitor(fresh, lambda: snapshot, clock=clock)
+        watcher.tick()
+        seq = fresh.feedback_seq
+        for _ in range(20):
+            clock.now += 0.3
+            watcher.tick()
+        self.assertEqual(seq, fresh.feedback_seq)
+        snapshot = scene(obj("A", location=(0, 0, 1)), obj("B", location=(0, 0, 1)))  # "2個": a new message
+        clock.now += 0.3
+        watcher.tick()
+        self.assertEqual(seq + 1, fresh.feedback_seq)

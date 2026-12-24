@@ -24,6 +24,11 @@ class Monitor:
         self.last = None
         self.passing_since = None  # (step key, time of the first PASS in a row)
 
+    def reset(self):
+        """Forget the running wait (another file is being loaded)."""
+        self.passing_since = None
+        self.last = None
+
     def tick(self):
         """Judge the current step if due; returns the result or None.
 

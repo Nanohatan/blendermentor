@@ -15,6 +15,8 @@
   // sequence: bumped by each change so a poll that started earlier is dropped.
   // shownFeedback: feedback_seq of the rendered view. Scene judgements change
   // it without changing the revision, so they never make a click stale.
+  // checkBox: the rendered check of the current step, refreshed in place.
+  let checkBox;
   let shown, shownFeedback, busy = false, polling = false, sequence = 0, fileLocked = false, fileBase;
   const tagOf = data => data.session + "." + data.revision;
 
@@ -64,7 +66,14 @@
       const data = await fetchJSON(STATUS);
       if (ticket !== sequence || busy) return;  // a change started meanwhile
       connection.textContent = "";
-      if (shown !== tagOf(data) || shownFeedback !== data.feedback_seq) render(data);
+      if (shown !== tagOf(data)) {
+        render(data);
+      } else if (shownFeedback !== data.feedback_seq) {
+        // Only the judgement changed: refresh the check in place so focus,
+        // an open step list and the buttons stay as they are.
+        shownFeedback = data.feedback_seq;
+        if (checkBox) fillCheck(checkBox, data);
+      }
     } catch (e) {
       if (ticket === sequence) connection.textContent = e.message;
     } finally {
@@ -153,6 +162,7 @@
   function render(data) {
     shown = tagOf(data);
     shownFeedback = data.feedback_seq;
+    checkBox = undefined;
     body.replaceChildren();
     function add(tag, text = "") {
       const el = document.createElement(tag);
@@ -210,16 +220,22 @@
   // Scene check of the current step: what is still wrong, or that Blender is
   // watching. A passed step completes on its own and the view moves on.
   function renderCheck(add, data) {
-    const box = add("div");
-    box.className = "lessonCheck";
-    box.setAttribute("role", "status");
+    checkBox = add("div");
+    checkBox.className = "lessonCheck";
+    checkBox.setAttribute("role", "status");
+    fillCheck(checkBox, data);
+  }
+
+  function fillCheck(box, data) {
+    box.replaceChildren();
+    box.setAttribute("data-result", "");
     const line = text => {
       const p = document.createElement("p");
       p.textContent = text;
       box.append(p);
     };
     if (data.done.includes(data.index)) {
-      line(data.auto.includes(data.index) ? "✓ 自動で確認済み" : "✓ 完了済み（手動）");
+      line((data.auto || []).includes(data.index) ? "✓ 自動で確認済み" : "✓ 完了済み（手動）");
       return;
     }
     if (!data.graded) return;

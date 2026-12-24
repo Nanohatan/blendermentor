@@ -60,17 +60,41 @@ def _watch_session():
     return WATCH_INTERVAL
 
 
+def _on_load_pre(*_args):
+    """Opening another .blend pauses a running lesson.
+
+    Otherwise the persistent timer would judge (and could complete steps
+    in) a scene that has nothing to do with the lesson. The learner resumes
+    explicitly.
+    """
+    monitor.reset()
+    try:
+        with session.lock:
+            running = session.state == "running"
+        if running:
+            session.apply("pause")
+    except Exception as exc:  # paused meanwhile, or no lesson: nothing to do
+        print(f"[BlenderMentor] Lesson pause on file load skipped: {exc}")
+
+
+_on_load_pre._bpy_persistent = True  # what bpy.app.handlers.persistent sets
+
+
 def register():
     global _shown_revision, _shown_feedback
     _shown_revision = session.revision
     _shown_feedback = session.feedback_seq
     if not bpy.app.timers.is_registered(_watch_session):
         bpy.app.timers.register(_watch_session, first_interval=WATCH_INTERVAL, persistent=True)
+    if _on_load_pre not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_on_load_pre)
 
 
 def unregister():
     if bpy.app.timers.is_registered(_watch_session):
         bpy.app.timers.unregister(_watch_session)
+    if _on_load_pre in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_on_load_pre)
 
 
 class BLENDERMENTOR_OT_lesson(bpy.types.Operator):

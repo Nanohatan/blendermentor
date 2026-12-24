@@ -9,7 +9,8 @@ import math
 
 import bpy
 
-MAX_OBJECTS = 2000
+MAX_OBJECTS = 2000     # visible objects judged at most
+MAX_SCANNED = 10000    # objects looked at per snapshot (hidden ones included)
 # Modal operators that move or reshape things while the learner drags or
 # types a value (G/R/S, Shift+D, extrude ...). While one runs, the scene is
 # in an intermediate state and is not judged.
@@ -56,7 +57,10 @@ def _object(ob, active_name, view_layer):
     }
     if ob.type == "MESH":
         # Mesh data is stale while the object is in Edit Mode.
-        entry["mesh"] = None if ob.mode == "EDIT" else {
+        # A linked duplicate shares the mesh being edited through another
+        # object: Mesh.is_editmode covers it, ob.mode only covers the editor.
+        editing = ob.mode == "EDIT" or getattr(ob.data, "is_editmode", False) is True
+        entry["mesh"] = None if editing else {
             "vertices": len(ob.data.vertices), "faces": len(ob.data.polygons)}
     return entry
 
@@ -67,14 +71,22 @@ def capture(context=None):
     view_layer = getattr(context, "view_layer", None)
     if view_layer is None:
         return None
-    objects = [ob for ob in view_layer.objects if ob.visible_get(view_layer=view_layer)]
-    if len(objects) > MAX_OBJECTS:
-        return None
+    if interactive_operator_running(context.window_manager):
+        # Judged as "busy" anyway: skip reading the scene.
+        return {"mode": context.mode, "active": None, "busy": True, "objects": []}
+    objects = []
+    for scanned, ob in enumerate(view_layer.objects):
+        if scanned >= MAX_SCANNED:
+            return None
+        if ob.visible_get(view_layer=view_layer):
+            objects.append(ob)
+            if len(objects) > MAX_OBJECTS:
+                return None
     active = view_layer.objects.active
     active_name = active.name if active else None
     return {
         "mode": context.mode,
         "active": active_name,
-        "busy": interactive_operator_running(context.window_manager),
+        "busy": False,
         "objects": [_object(ob, active_name, view_layer) for ob in objects],
     }

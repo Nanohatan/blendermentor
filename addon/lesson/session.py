@@ -111,9 +111,11 @@ class Session:
                 return False
             feedback = {"token": token, "result": result["result"],
                         "messages": list(result["messages"])}
-            if feedback != self.feedback:
-                self.feedback = feedback
-                self.feedback_seq += 1
+            shown = self.feedback if self._feedback_current(exact=False) else None
+            if shown is None or (shown["result"], shown["messages"]) != (
+                    feedback["result"], feedback["messages"]):
+                self.feedback_seq += 1  # only a visible change redraws the views
+            self.feedback = feedback
             return True
 
     def current_step(self):

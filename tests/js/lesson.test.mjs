@@ -346,3 +346,17 @@ test("a manual step shows no check box", async () => {
   await h.open({...GRADED, graded: false});
   assert.ok(!texts(h.elements.lessonBody).some(t => t.includes("確認しています")));
 });
+
+test("a new judgement refreshes only the check, keeping the controls", async () => {
+  const h = harness();
+  await h.open({...GRADED, feedback: {result: "fail", messages: ["一つ目"]}});
+  const select = h.elements.lessonBody.children.find(c => c.tag === "select");
+  const done = h.buttons().find(b => b.textContent === "完了して次へ");
+  reopen(h);
+  h.requests.shift().resolve(200, {...GRADED, feedback_seq: 2, feedback: {result: "fail", messages: ["二つ目"]}});
+  await flush();
+  assert.equal(h.elements.lessonBody.children.find(c => c.tag === "select"), select);
+  assert.equal(h.buttons().find(b => b.textContent === "完了して次へ"), done);
+  const shown = texts(h.elements.lessonBody);
+  assert.ok(shown.includes("二つ目") && !shown.includes("一つ目"));
+});
