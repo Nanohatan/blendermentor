@@ -5,36 +5,120 @@
   const file = document.querySelector("#lessonFile");
   const body = document.querySelector("#lessonBody");
   const error = document.querySelector("#lessonError");
-  let revision, pending = false, sequence = 0;
+  const connection = document.querySelector("#lessonConnection");
+  const TIMEOUT_MS = 8000;
+  const STATUS = "/api/lesson/status";
+  // revision: the version the view shows, sent as If-Match with every change.
+  // busy: a change is in flight; further clicks are ignored until it settles.
+  // sequence: bumped by each change so a poll that started earlier is dropped.
+  let revision, busy = false, polling = false, sequence = 0, fileLocked = false;
 
-  async function request(action, payload) {
-    if (pending && action === "status") return;
-    const ticket = ++sequence;
-    pending = true;
-    const poll = action === "status";
-    if (!poll) error.textContent = "";
+  async function fetchJSON(url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    let response;
     try {
-      if (!poll && revision === undefined) {
-        // Every change must name the revision it was based on (If-Match).
-        const current = await fetch("/api/lesson/status");
-        revision = (await current.json()).revision;
-      }
-      const headers = {"Content-Type": "application/json", "If-Match": '"' + revision + '"'};
-      const response = await fetch("/api/lesson/" + action,
-        poll ? {} : {method: "POST", headers, body: payload});
-      const data = await response.json();
-      if (ticket !== sequence) return;
-      if (!response.ok) throw new Error(data.error);
-      if (!poll || revision !== data.revision) render(data);
-      revision = data.revision;
+      response = await fetch(url, {...options, signal: controller.signal});
     } catch (e) {
-      if (ticket === sequence) error.textContent = e.message;
+      throw new Error(e && e.name === "AbortError"
+        ? "Blenderから応答がありません" : "Blenderに接続できません");
     } finally {
-      if (ticket === sequence) pending = false;
+      clearTimeout(timer);
+    }
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* non-JSON body */ }
+    if (!response.ok) {
+      const failure = new Error(data.error || "Blenderでエラーが起きました（" + response.status + "）");
+      failure.code = data.code;
+      throw failure;
+    }
+    return data;
+  }
+
+  function setBusy(flag) {
+    busy = flag;
+    panel.setAttribute("aria-busy", String(flag));
+    body.querySelectorAll("button, select").forEach(el => { el.disabled = flag; });
+    file.disabled = flag || fileLocked;
+  }
+
+  async function poll() {
+    if (busy || polling) return;
+    polling = true;
+    const ticket = sequence;
+    try {
+      const data = await fetchJSON(STATUS);
+      if (ticket !== sequence || busy) return;  // a change started meanwhile
+      connection.textContent = "";
+      if (revision !== data.revision) render(data);
+    } catch (e) {
+      if (ticket === sequence) connection.textContent = e.message;
+    } finally {
+      polling = false;
     }
   }
 
+  async function act(action, payload) {
+    if (busy) return;
+    sequence++;
+    setBusy(true);
+    error.textContent = "";
+    let resync = false;
+    try {
+      if (revision === undefined) revision = (await fetchJSON(STATUS)).revision;
+      const data = await fetchJSON("/api/lesson/" + action, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "If-Match": '"' + revision + '"'},
+        body: payload,
+      });
+      render(data);
+    } catch (e) {
+      if (e.code === "stale_revision") {
+        error.textContent = "ほかの画面で進捗が変わったため表示を更新しました。もう一度操作してください";
+      } else {
+        error.textContent = e.message;
+      }
+      // After a timeout the change may still have been applied; after a
+      // conflict the view is outdated. Either way, show the server's state.
+      resync = true;
+      revision = undefined;
+    } finally {
+      setBusy(false);
+    }
+    if (resync) poll();
+  }
+
+  function japaneseVoice() {
+    const voices = window.speechSynthesis.getVoices();
+    const isJapanese = v => v && (v.lang || "").toLowerCase().startsWith("ja");
+    // Respect the voice chosen in settings when it can speak Japanese.
+    if (typeof selectedVoice !== "undefined" && isJapanese(selectedVoice)) return selectedVoice;
+    return voices.find(isJapanese) || (voices.length ? null : undefined);
+  }
+
+  function readAloud(data) {
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
+      error.textContent = "このブラウザは読み上げに対応していません";
+      return;
+    }
+    const voice = japaneseVoice();
+    if (voice === null) {
+      // Voices are listed but none speaks Japanese: an English voice would garble the text.
+      error.textContent = "日本語の読み上げ音声が見つかりません。OSの設定で日本語の音声を追加してください";
+      return;
+    }
+    const parts = ["ステップ" + (data.index + 1), data.instruction];
+    if (data.explanation) parts.push(data.explanation);
+    const utterance = new SpeechSynthesisUtterance(parts.join("。"));
+    utterance.lang = "ja-JP";
+    if (voice) utterance.voice = voice;  // undefined: voices not loaded yet, let lang decide
+    if (typeof ttsRate === "number" && ttsRate > 0) utterance.rate = ttsRate;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  }
+
   function render(data) {
+    revision = data.revision;
     body.replaceChildren();
     function add(tag, text = "") {
       const el = document.createElement(tag);
@@ -44,11 +128,12 @@
     }
     function button(label, action, value) {
       const el = add("button", label);
-      el.onclick = () => request(action, JSON.stringify(value));
+      el.onclick = () => act(action, JSON.stringify(value));
       return el;
     }
     const {state, steps, index, done} = data;
-    file.disabled = state === "running" || state === "paused";
+    fileLocked = state === "running" || state === "paused";
+    file.disabled = busy || fileLocked;
     if (state === "idle") return;
     add("h2", data.title);
     if (state === "ready" || state === "completed") {
@@ -61,6 +146,7 @@
       progress.max = steps.length;
       progress.value = done.length;
       if (state === "paused") {
+        add("p", "教材を読み込み直すには、先にレッスンを終了してください。");
         button("再開", "resume");
       } else {
         const select = add("select");
@@ -68,14 +154,13 @@
         steps.forEach((title, i) => select.add(new Option(
           (done.includes(i) ? "✓ " : "") + (i + 1) + ". " + title, i)));
         select.value = index;
-        select.onchange = () => request("select", select.value);
+        select.onchange = () => act("select", JSON.stringify(Number(select.value)));
         add("h3", data.instruction);
         add("code", data.shortcut.join(" → "));
         if (data.explanation) add("p", data.explanation);
         data.hints.forEach(h => add("p", "ヒント　" + h));
         if (data.more) button("ヒント", "hint");
-        add("button", "読み上げ").onclick = () =>
-          speakStep({instruction:data.instruction, description:data.explanation}, index, true);
+        add("button", "読み上げ").onclick = () => readAloud(data);
         add("hr");
         if (index) button("前へ", "select", index - 1);
         if (index + 1 < steps.length) button("次へ", "select", index + 1);
@@ -89,13 +174,13 @@
   file.onchange = () => {
     const selected = file.files[0];
     file.value = "";
-    if (selected) request("load", selected);
+    if (selected) act("load", selected);
   };
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
     toggle.textContent = panel.hidden ? "レッスン" : "チャットへ";
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) request("status");
+    if (!panel.hidden) poll();
   };
-  setInterval(() => { if (!panel.hidden) request("status"); }, 700);
+  setInterval(() => { if (!panel.hidden) poll(); }, 700);
 })();

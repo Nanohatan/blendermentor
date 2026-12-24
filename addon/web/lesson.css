@@ -11,3 +11,5 @@
 #lesson code { display:block; color:#91d4ff; }
 #lessonError { color:#ffa399; }
 #lesson:not([hidden]) ~ .workspace { display:none !important; }
+#lessonConnection { color:#c8d2de; }
+#lesson[aria-busy=true] #lessonBody { opacity:.7; }

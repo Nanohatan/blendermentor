@@ -25,6 +25,10 @@ _redraw_timer = None          # bpy.app.timers handle
 _active_panel_id = None
 _panel_prepend_fn = None
 
+# Who started the visible highlight: None for the chat steps (all existing
+# callers), "lesson" for lesson steps. Lets one feature clear only its own.
+_highlight_owner = None
+
 # (Properties tab coordinate lookup removed — now uses dynamic region highlight)
 
 # ---------------------------------------------------------------------------
@@ -181,18 +185,20 @@ def _clear_panel_highlight():
 # Public API
 # ---------------------------------------------------------------------------
 
-def trigger_highlight(highlight_data, context=None):
+def trigger_highlight(highlight_data, context=None, owner=None):
     """
     Activate a highlight based on the structured highlight dict.
 
     highlight_data: { "level": str, "space": str, "target": str } or None
+    owner: label of the caller, see clear_highlight_owned_by()
     """
     clear_all_highlights()
 
     if not highlight_data:
         return
 
-    global _highlight_start_time, _highlight_handlers
+    global _highlight_start_time, _highlight_handlers, _highlight_owner
+    _highlight_owner = owner
     _highlight_start_time = time.time()
 
     level = highlight_data.get("level", "area")
@@ -265,9 +271,16 @@ def trigger_highlight(highlight_data, context=None):
     _start_redraw_timer()
 
 
+def clear_highlight_owned_by(owner):
+    """Clear the visible highlight only if `owner` started it."""
+    if owner is not None and _highlight_owner == owner:
+        clear_all_highlights()
+
+
 def clear_all_highlights():
     """Remove all active GPU handlers and panel patches."""
-    global _highlight_handlers
+    global _highlight_handlers, _highlight_owner
+    _highlight_owner = None
 
     _stop_redraw_timer()
 

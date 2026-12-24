@@ -1155,6 +1155,7 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
     <section hidden id="lesson" lang="ja">
       <label>教材JSONを選択　<input type="file" accept=".json" id="lessonFile"></label>
       <p role="alert" id="lessonError"></p>
+      <p aria-live="polite" id="lessonConnection"></p>
       <article id="lessonBody"></article>
     </section>
     <link rel="stylesheet" href="/lesson.css">
@@ -2558,8 +2559,8 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
       window.speechSynthesis.speak(utterAi);
     }
 
-    function speakStep(step, idx, lessonMode = false) {
-      if (!window.speechSynthesis || !step || (!lessonMode && ttsMode === "off")) return;
+    function speakStep(step, idx) {
+      if (!window.speechSynthesis || !step || ttsMode === "off") return;
       window.speechSynthesis.cancel();
 
       if (!selectedVoice && availableVoices.length > 0) {
@@ -2575,7 +2576,7 @@ window.BLENDER_OFFICIAL_ICONS = {"char_notdef":"<?xml version=\"1.0\" encoding=\
       }
 
       // If this is the last step, add the completion message
-      const isLastStep = !lessonMode && appState.steps && idx === appState.steps.length - 1;
+      const isLastStep = appState.steps && idx === appState.steps.length - 1;
       if (isLastStep) {
         textToSpeak += `. This is the last step. Hope you've achieved what you wanted!`;
       }

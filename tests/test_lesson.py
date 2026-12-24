@@ -4,6 +4,8 @@ import copy
 import importlib
 import json
 import re
+import shutil
+import subprocess
 import threading
 from pathlib import Path
 import sys
@@ -512,3 +514,75 @@ class Boundaries(unittest.TestCase):
             self.assertEqual({'FINISHED'}, op.execute(None))
         self.assertEqual("running", fresh.status()["state"])
         self.assertEqual(2, op.report.call_count)
+
+
+class HighlightOwnership(unittest.TestCase):
+    """R-10: lesson refreshes never clear a chat highlight and pulse once per step."""
+
+    def setUp(self):
+        self.s = Session()
+        data = json.loads(SAMPLE)
+        data["steps"][0].pop("highlight")      # step 0: none, step 1: lesson highlight
+        data["steps"][1]["highlight"] = {"level": "area", "space": "VIEW_3D"}
+        self.s.apply("load", json.dumps(data))
+        self.s.apply("start")
+        modules = patch.dict(sys.modules, {package.__name__: package,
+                                           package.__name__ + ".ui.highlight": highlight})
+        modules.start()
+        self.addCleanup(modules.stop)
+        for target in (patch.object(navigator, "session", self.s),
+                       patch.object(navigator, "_highlighted", None)):
+            target.start()
+            self.addCleanup(target.stop)
+        highlight.clear_all_highlights()
+
+    def test_chat_highlight_survives_lesson_actions(self):
+        highlight.trigger_highlight({"level": "area", "space": "OUTLINER"})  # chat step
+        with patch.object(highlight, "clear_all_highlights") as clear:
+            navigator.refresh()                  # step 0 has no lesson highlight
+            self.s.apply("pause")
+            navigator.refresh()
+            self.s.apply("stop")
+            navigator.refresh()
+        clear.assert_not_called()
+
+    def test_lesson_highlight_is_owned_and_cleared_by_the_lesson(self):
+        self.s.apply("select", 0)
+        self.s.apply("complete-step")            # now on step 1, which has a highlight
+        with patch.object(highlight, "trigger_highlight", wraps=highlight.trigger_highlight) as start:
+            navigator.refresh()
+            self.assertEqual("lesson", highlight._highlight_owner)
+            self.s.apply("pause")
+            navigator.refresh()
+        start.assert_called_once()
+        self.assertIsNone(highlight._highlight_owner)
+
+    def test_hint_does_not_restart_the_pulse(self):
+        self.s.apply("select", 1)
+        with patch.object(highlight, "trigger_highlight") as start:
+            navigator.refresh()
+            self.s.apply("hint")
+            navigator.refresh()
+            self.s.apply("select", 2)
+            navigator.refresh()
+            self.s.apply("select", 1)
+            navigator.refresh()
+        self.assertEqual(2, start.call_count)
+
+    def test_existing_callers_keep_their_behaviour(self):
+        highlight.trigger_highlight({"level": "area", "space": "OUTLINER"})
+        self.assertIsNone(highlight._highlight_owner)
+        highlight.clear_highlight_owned_by(None)  # never clears an unowned highlight by accident
+        self.assertTrue(highlight._highlight_handlers)
+        highlight.trigger_highlight(None)
+        self.assertFalse(highlight._highlight_handlers)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class CompanionScript(unittest.TestCase):
+    """R-06 / R-14: runs tests/js (node --test, no npm packages)."""
+
+    def test_lesson_js(self):
+        result = subprocess.run(["node", "--test", str(ROOT / "tests/js")],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)

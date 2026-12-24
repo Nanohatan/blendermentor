@@ -6,21 +6,31 @@ from .state import session
 WATCH_INTERVAL = 0.1  # seconds between main-thread checks for HTTP-made changes
 OPERATOR_ACTIONS = {"start", "resume", "pause", "hint", "complete-step", "select", "stop"}
 _shown_revision = None
+_highlighted = None  # (lesson, step index) whose highlight was last started
 
 
 def refresh():
     """Redraw panels and update the lesson highlight. Main thread only."""
-    global _shown_revision
-    from ..ui.highlight import trigger_highlight
-    _shown_revision = session.revision
-    step = session.current_step()
+    global _shown_revision, _highlighted
+    from ..ui.highlight import clear_highlight_owned_by, trigger_highlight
+    with session.lock:  # read revision, step and its position as one snapshot
+        _shown_revision = session.revision
+        step = session.current_step()
+        position = (id(session.lesson), session.index)
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
             area.tag_redraw()
+    # Pulse when a step is shown (not on every hint), and only ever clear a
+    # highlight the lesson itself started, so chat highlights survive.
+    shown = position if step and step.highlight else None
     try:
-        trigger_highlight(step.highlight if step else None)
+        if shown is None:
+            clear_highlight_owned_by("lesson")
+        elif shown != _highlighted:
+            trigger_highlight(step.highlight, owner="lesson")
     except Exception as exc:  # a drawing failure must not break lesson navigation
         print(f"[BlenderMentor] Lesson highlight failed: {exc}")
+    _highlighted = shown
 
 
 def _watch_session():
