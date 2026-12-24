@@ -57,7 +57,10 @@ def write_atomically(path, text, replace=False):
         # No fallback to os.replace: without --replace nothing may be overwritten.
         raise GenerationError(f"{path} に書き出せませんでした（{exc.strerror or exc}）") from exc
     finally:
-        Path(temp).unlink(missing_ok=True)
+        try:
+            Path(temp).unlink(missing_ok=True)
+        except OSError as exc:  # keep the original outcome; only report the leftover
+            print(f"注意: 一時ファイル {temp} を削除できませんでした（{exc.strerror}）", file=sys.stderr)
 
 
 def main(argv=None):

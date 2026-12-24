@@ -42,10 +42,17 @@ def _check(raw):
     """One check from the answer with its nulls removed (shape only)."""
     if not isinstance(raw, dict) or not isinstance(raw.get("check"), str) or raw["check"] not in CHECK_KEYS:
         return None
+    # A value for a field the kind does not use is not dropped silently:
+    # what remains could be a weaker check than the one that was meant.
+    stray = {k for k, v in raw.items() if v is not None} - {"check", "message", *CHECK_KEYS[raw["check"]]}
+    if stray:
+        return None
     check = {"check": raw["check"]}
     for key in CHECK_KEYS[raw["check"]]:
         value = raw.get(key)
         if key == "match" and isinstance(value, dict):
+            if {k for k, v in value.items() if v is not None} - set(MATCH_KEYS):
+                return None
             value = {k: value[k] for k in MATCH_KEYS if value.get(k) is not None}
         if value is not None:
             check[key] = value

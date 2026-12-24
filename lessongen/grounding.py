@@ -40,7 +40,9 @@ UNITS = {
 }
 _UNIT_OF = {word: cls for cls, words in UNITS.items() for word in words}
 _UNIT_RE = "|".join(sorted(map(re.escape, _UNIT_OF), key=len, reverse=True))
-TOKEN = re.compile(r"(?P<sign>マイナス|-)?\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>" + _UNIT_RE + r")?")
+# A number is read whole: never from the middle of "0.5", ".5" or "1.2.3".
+TOKEN = re.compile(r"(?P<sign>マイナス|-)?\s*(?<![\d.])(?P<num>\d+(?:\.\d+)?)(?![\d.])\s*(?P<unit>"
+                   + _UNIT_RE + r")?")
 FIELD_UNITS = {
     "location": {"none", "length"}, "dimensions": {"none", "length"}, "rotation": {"angle"},
     "scale": {"none", "factor"}, "count": {"objects"}, "vertices": {"vertex"}, "faces": {"face"},
@@ -55,7 +57,12 @@ OPERATION_WORDS = {
 }
 NEUTRAL = {"location": 0, "rotation": 0, "scale": 1}
 UNIFORM_WORDS = ("全体", "均等", "全方向", "すべての軸", "全ての軸", "uniform")
-NEGATION = ("ない", "ません", "なし", "せず", "しないで")
+# Lines that negate or forbid something back nothing at all ("移動しないで",
+# "入らずに"); "まず" (first) is not a negation.
+NEGATION = re.compile(r"ない|ません|なし|せず|ずに|ずと|ぬ|ないで|禁止|don't|do not|never|without")
+SENTENCE = re.compile(r"[。!?！？\n]+")
+CLAUSE = re.compile(r"[、，]|,(?!\d)")
+AXIS_MENTION = re.compile(r"(?<![a-z0-9])([xyz])(?![a-z0-9])|([xyz])軸")
 MODE_WORDS = {
     "OBJECT": ("オブジェクトモード", "object mode"),
     "EDIT_MESH": ("編集モード", "エディットモード", "edit mode"),
@@ -89,6 +96,26 @@ def _mentions(text, words):
     return any(_word(w).search(text) for w in words)
 
 
+def axis_values(text):
+    """{(axis, value, unit class)}: numbers paired with the one axis named
+    around them. A sentence naming a single axis pairs all its numbers with
+    it ("Z キーで、板を 1.05 上に"); a sentence naming several is split at
+    its commas and only clauses naming a single axis pair ("X に 2、Y に 3").
+    Anything less clear pairs nothing."""
+    pairs = set()
+    for sentence in SENTENCE.split(text):
+        for part in [sentence] if len(_axes(sentence)) == 1 else CLAUSE.split(sentence):
+            axes = _axes(part)
+            if len(axes) == 1:
+                axis = axes.pop()
+                pairs |= {(axis, value, cls) for value, cls in tokens(part)}
+    return pairs
+
+
+def _axes(text):
+    return {m.group(1) or m.group(2) for m in AXIS_MENTION.finditer(text)}
+
+
 def tokens(text):
     """Counter of (signed value, unit class) said in ``text``."""
     found = Counter()
@@ -102,36 +129,45 @@ def _times_said(value, field, said):
     return sum(n for (v, cls), n in said.items() if abs(v - value) < 1e-9 and cls in FIELD_UNITS[field])
 
 
-def _vector(values, field, text, said):
+def _vector(values, field, text, needed):
+    """Problems of one vector; the values it needs are added to ``needed``
+    (a Counter of (field, value)) so uses across vectors are counted together."""
     label = FIELD_LABELS[field]
     neutral = NEUTRAL.get(field)
     changed = [(axis, v) for axis, v in zip(AXES, values) if v != neutral]
     if not changed:
         # Nothing changes: only a value said as such backs it (e.g. "回転を 0 度に").
-        return [] if _times_said(values[0], field, said) else [f"{label} {values[0]:g}"]
+        needed[(field, values[0])] += 1
+        return []
     problems = []
     if field in OPERATION_WORDS and not _mentions(text, OPERATION_WORDS[field]):
         problems.append(f"{label}の操作")
     uniform = (field in NEUTRAL and len(changed) == 3 and len({v for _, v in changed}) == 1
                and _mentions(text, UNIFORM_WORDS))
     if field in NEUTRAL and not uniform:
-        unnamed = [axis for axis, _ in changed if not _mentions(text, ("key:" + axis, axis + "軸"))]
-        problems += [f"{label}の{axis.upper()}軸" for axis in unnamed]
-    needed = Counter([changed[0][1]] if uniform else [v for _, v in changed])
-    problems += [f"{label} {v:g}" for v, n in needed.items() if _times_said(v, field, said) < n]
+        # Each changed value must be said for its own axis:
+        # "X に 2、Y に 3" backs [2, 3, 0], not [3, 2, 0].
+        pairs = axis_values(text)
+        for axis, value in changed:
+            if not any(a == axis and abs(v - value) < 1e-9 and cls in FIELD_UNITS[field]
+                       for a, v, cls in pairs):
+                problems.append(f"{label}の{axis.upper()}軸と値 {value:g}")
+    for _, value in ([changed[0]] if uniform else changed):
+        needed[(field, value)] += 1
     return problems
 
 
-def _named(cues, words):
-    """Some subtitle line names one of ``words`` without negating it."""
-    return any(_mentions(cue, words) and not any(neg in cue for neg in NEGATION) for cue in cues)
+def _named(lines, words):
+    """Some (non-negating) subtitle line names one of ``words``."""
+    return any(_mentions(line, words) for line in lines)
 
 
 def unsupported(check, cues):
     """What in a well-formed ``check`` the step's subtitle lines do not say."""
-    lines = [normalize(c) for c in cues]
+    lines = [line for line in map(normalize, cues) if not NEGATION.search(line)]
     text = "\n".join(lines)
     said = tokens(text)
+    needed = Counter()
     problems = []
     kind = check["check"]
     if kind == "mode" and not _named(lines, MODE_WORDS.get(check["mode"], ())):
@@ -144,7 +180,7 @@ def unsupported(check, cues):
             problems.append(f"種類 {match['type']}")
         for field in ("location", "rotation", "scale", "dimensions"):
             if field in match:
-                problems += _vector(match[field], field, text, said)
+                problems += _vector(match[field], field, text, needed)
         for field in ("vertices", "faces"):
             if field in match and _times_said(match[field], field, said) < 1:
                 problems.append(f"{FIELD_LABELS[field]} {match[field]:g}")
@@ -155,5 +191,7 @@ def unsupported(check, cues):
     if len(points) > 1 and _times_said(len(points), "count", said) < 1:
         problems.append(f"位置の数 {len(points)}")
     for point in points:
-        problems += _vector(point, "location", text, said)
+        problems += _vector(point, "location", text, needed)
+    problems += [f"{FIELD_LABELS[field]} {value:g}" for (field, value), n in needed.items()
+                 if _times_said(value, field, said) < n]
     return problems

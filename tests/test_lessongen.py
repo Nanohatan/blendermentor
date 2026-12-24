@@ -410,5 +410,61 @@ class CodexM4ReReview(unittest.TestCase):
             write_atomically(locked / "out.json", "x")
 
 
+class CodexM4FinalReview(unittest.TestCase):
+    """Codex second re-review of M4 (a999f61): invented checks that stayed automatic."""
+
+    def kept(self, checks, text):
+        cues = subtitles.parse(f"1\n00:00:01,000 --> 00:00:09,000\n{text}\n")
+        answer = {"title": "t", "objectives": [], "steps": [step(1, 1, 9, checks)]}
+        lesson, _ = build(answer, "M4testVideo", "gen", cues)
+        return lesson["steps"][0]["validation"]["type"] == "scene"
+
+    def test_values_stay_on_their_own_axis(self):
+        text = "1個をX軸に2m移動。Y軸に3m移動"
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[3, 2, 0]))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[2, 3, 0]))], text))
+        self.assertTrue(self.kept([check("objects", count=1, match=match(location=[2, 3, 0]))],
+                                  "1個を X に 2、Y に 3 移動します"))
+
+    def test_one_said_value_backs_one_location(self):
+        text = "脚2本をX軸に2mと3mの位置に置く"
+        twice = check("objects_at", match=match(type="MESH"), locations=[[2, 0, 0], [2, 0, 0]])
+        self.assertFalse(self.kept([twice], text))
+        both = check("objects_at", match=match(type="MESH"), locations=[[2, 0, 0], [3, 0, 0]])
+        self.assertTrue(self.kept([both], text))
+
+    def test_negated_lines_back_nothing(self):
+        moved = check("objects", count=1, match=match(location=[2, 0, 0]))
+        self.assertFalse(self.kept([moved], "1個をX軸に2m移動しないでください"))
+        self.assertFalse(self.kept([check("mode", mode="EDIT_MESH")], "編集モードには入らずに進めます"))
+        self.assertTrue(self.kept([moved], "まず 1個を X軸に 2m 移動します"))
+
+    def test_numbers_are_read_whole(self):
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[5, 0, 0]))], "1個をX軸に.5m移動"))
+        self.assertFalse(self.kept([check("objects", count=1, match=match(location=[3, 0, 0]))],
+                                   "1個をX軸に1.2.3m移動"))
+
+    def test_fields_of_another_kind_are_not_dropped(self):
+        stray = check("objects", count=1, match=match(type="MESH"))
+        stray["locations"] = [[2, 0, 0]]
+        self.assertFalse(self.kept([stray], "1個をX軸に2m移動"))
+        unknown = check("objects", count=1, match=match(type="MESH"))
+        unknown["match"]["material"] = "Wood"
+        self.assertFalse(self.kept([unknown], "1個を追加します"))
+
+    def test_a_leftover_temporary_file_does_not_hide_the_outcome(self):
+        from unittest import mock
+        from lessongen.__main__ import write_atomically
+        folder = Path(tempfile.mkdtemp(prefix="lessongen-unlink-"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(folder)]))
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
+            write_atomically(folder / "out.json", "MINE")
+        self.assertEqual("MINE", (folder / "out.json").read_text())
+        with mock.patch("os.link", side_effect=OSError(45, "Operation not supported")), \
+                mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(GenerationError):
+                write_atomically(folder / "other.json", "MINE")
+
+
 if __name__ == "__main__":
     unittest.main()
