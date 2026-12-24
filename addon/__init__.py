@@ -22,6 +22,7 @@ from .state import conversation
 from .ui import chat_panel
 from .ui import window_manager
 from . import server
+from .lesson import navigator as lesson_navigator
 
 
 def register():
@@ -29,6 +30,7 @@ def register():
     preferences.register()
     window_manager.register()
     chat_panel.register()
+    lesson_navigator.register()
     server.start_server(port=8765)
 
     # Automatically open the browser companion if enabled in preferences
@@ -50,6 +52,7 @@ def register():
 
 def unregister():
     server.stop_server()
+    lesson_navigator.unregister()
     chat_panel.unregister()
     window_manager.unregister()
     preferences.unregister()

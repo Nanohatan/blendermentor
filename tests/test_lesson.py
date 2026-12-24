@@ -4,6 +4,7 @@ import copy
 import importlib
 import json
 import re
+import threading
 from pathlib import Path
 import sys
 from io import BytesIO
@@ -23,11 +24,17 @@ SAMPLE = (ROOT / "lessons/table_basics.json").read_bytes()
 package = ModuleType("lesson_test_addon")
 package.__path__ = [str(ROOT / "addon")]
 FAKE_BLENDER = {name: MagicMock() for name in ("bpy", "gpu", "gpu_extras", "gpu_extras.batch")}
+FAKE_BLENDER["bpy"].types.Operator = type("Operator", (), {})
 with patch.dict(sys.modules, {package.__name__: package, **FAKE_BLENDER}):
     server = importlib.import_module(package.__name__ + ".server")
     highlight = importlib.import_module(package.__name__ + ".ui.highlight")
     targets = importlib.import_module(package.__name__ + ".ui.highlight_targets")
     loader = importlib.import_module(package.__name__ + ".lesson.loader")
+    SERVER_LOADED_NAVIGATOR = package.__name__ + ".lesson.navigator" in sys.modules
+    navigator = importlib.import_module(package.__name__ + ".lesson.navigator")
+    session_module = importlib.import_module(package.__name__ + ".lesson.session")
+    state_module = importlib.import_module(package.__name__ + ".lesson.state")
+    errors = importlib.import_module(package.__name__ + ".lesson.errors")
     Session = type(server.session)
 
 
@@ -72,7 +79,12 @@ class Lessons(unittest.TestCase):
         self.s.apply("start")
 
     def test_reject_invalid_without_reset(self):
-        before = self.s.apply("complete-step")
+        # Invalid lessons are rejected by the loader; loading is only allowed
+        # before starting or after completion, so test from a completed run.
+        for _ in range(8):
+            self.s.apply("complete-step")
+        before = self.s.status()
+        self.assertEqual("completed", before["state"])
         for change in ({"schema_version": True}, {"schema_version": 2}, {"steps": []},
                        {"title": " "}, {"source": {}}, {"objectives": 5}):
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -358,3 +370,145 @@ class Validation(unittest.TestCase):
             self.assertFalse(loader_valid(data))
             with self.assertRaises((AttributeError, TypeError)):
                 highlight.trigger_highlight(value)
+
+
+class SessionRules(unittest.TestCase):
+    """R-03 / R-13 / R-15: state rules, messages, revisions and lock scope."""
+
+    def setUp(self):
+        self.s = Session()
+        self.s.apply("load", SAMPLE)
+        self.s.apply("start")
+        self.s.apply("complete-step")
+
+    def test_load_never_discards_running_or_paused_progress(self):
+        for state in ("running", "paused"):
+            if state == "paused":
+                self.s.apply("pause")
+            before = self.s.status()
+            with self.subTest(state=state), self.assertRaises(errors.InvalidTransition) as error:
+                self.s.apply("load", SAMPLE)
+            self.assertIn("先にレッスンを終了してください", str(error.exception))
+            self.assertEqual(before, self.s.status())
+        self.s.apply("stop")
+        self.assertEqual("ready", self.s.apply("load", SAMPLE)["state"])
+
+    def test_load_over_http_while_running_is_409(self):
+        with patch.object(server, "session", self.s):
+            code, _, data = http("POST", "/api/lesson/load", SAMPLE, If_Match=f'"{revision()}"')
+        self.assertEqual((409, "invalid_transition"), (code, data["code"]))
+        self.assertEqual([0], self.s.status()["done"])
+
+    def test_messages_name_the_state(self):
+        with self.assertRaises(errors.InvalidTransition) as error:
+            self.s.apply("start")
+        self.assertIn("実行中", str(error.exception))
+        with self.assertRaises(errors.LessonError):
+            self.s.apply("explode")
+
+    def test_noop_keeps_revision(self):
+        self.s.apply("select", 2)  # "raise" has no hints
+        rev = self.s.revision
+        self.assertFalse(self.s.apply("hint")["more"])
+        self.s.apply("select", 2)
+        self.assertEqual(rev, self.s.revision)
+        self.s.apply("select", 1)
+        self.s.apply("hint")
+        rev = self.s.revision
+        self.s.apply("hint")  # step 1 has a single hint, already shown
+        self.assertEqual(rev, self.s.revision)
+        idle = Session()
+        idle.apply("stop")
+        self.assertEqual(0, idle.revision)
+
+    def test_lesson_text_must_be_utf8(self):
+        fresh = Session()
+        text = SAMPLE.decode()
+        self.assertEqual("ready", fresh.apply("load", b"\xef\xbb\xbf" + SAMPLE)["state"])
+        for raw in (text.encode("utf-16"), text.encode("utf-32"), b"\xff{}", 0, None):
+            with self.subTest(raw=raw[:8] if isinstance(raw, bytes) else raw):
+                with self.assertRaises(errors.InvalidLesson):
+                    Session().apply("load", raw)
+
+    def test_parsing_does_not_hold_the_lock(self):
+        fresh = Session()
+        seen = []
+
+        def parse(raw):
+            other = threading.Thread(target=lambda: seen.append(fresh.lock.acquire(timeout=1)
+                                                               and fresh.lock.release() is None))
+            other.start()
+            other.join()
+            return loader.load_lesson(raw)
+
+        with patch.object(session_module, "load_lesson", parse):
+            fresh.apply("load", SAMPLE)
+        self.assertEqual([True], seen)
+
+    def test_stale_load_is_rejected_before_parsing(self):
+        fresh = Session()
+        with patch.object(session_module, "load_lesson") as parse:
+            with self.assertRaises(errors.StaleRevision):
+                fresh.apply("load", SAMPLE, revision=5)
+        parse.assert_not_called()
+
+
+class Boundaries(unittest.TestCase):
+    """R-04 / R-18: the server is independent of the UI and never calls bpy timers."""
+
+    def test_server_does_not_import_ui_navigator(self):
+        self.assertFalse(SERVER_LOADED_NAVIGATOR)
+        self.assertIs(state_module.session, server.session)
+        self.assertIs(state_module.session, navigator.session)
+
+    def test_state_and_session_import_without_bpy(self):
+        fresh = ModuleType("lesson_nobpy_addon")
+        fresh.__path__ = [str(ROOT / "addon")]
+        with patch.dict(sys.modules, {fresh.__name__: fresh, "bpy": None}):
+            state = importlib.import_module(fresh.__name__ + ".lesson.state")
+            self.assertEqual("idle", state.session.status()["state"])
+
+    def test_http_change_does_not_touch_bpy_timers(self):
+        timers = server.bpy.app.timers
+        timers.reset_mock()
+        with patch.object(server, "session", Session()):
+            call("load", SAMPLE)
+            call("start")
+        timers.register.assert_not_called()
+
+    def test_watcher_refreshes_once_per_revision(self):
+        fresh = Session()
+        with patch.object(navigator, "session", fresh), patch.object(navigator, "refresh") as refresh:
+            navigator._shown_revision = fresh.revision
+            self.assertEqual(navigator.WATCH_INTERVAL, navigator._watch_session())
+            refresh.assert_not_called()
+            fresh.apply("load", SAMPLE)
+            navigator._watch_session()
+            refresh.assert_called_once()
+            refresh.side_effect = RuntimeError("no window")
+            navigator._shown_revision = -1
+            with patch("builtins.print"):  # the timer must survive a failing refresh
+                self.assertEqual(navigator.WATCH_INTERVAL, navigator._watch_session())
+
+    def test_refresh_records_the_revision_it_showed(self):
+        fresh = Session()
+        fresh.apply("load", SAMPLE)
+        with patch.object(navigator, "session", fresh), patch.dict(sys.modules, {
+                package.__name__: package, package.__name__ + ".ui.highlight": highlight}):
+            navigator.refresh()
+        self.assertEqual(fresh.revision, navigator._shown_revision)
+
+    def test_operator_refuses_load_and_reports_errors(self):
+        fresh = Session()
+        fresh.apply("load", SAMPLE)
+        op = navigator.BLENDERMENTOR_OT_lesson()
+        op.report = MagicMock()
+        with patch.object(navigator, "session", fresh), patch.object(navigator, "refresh"):
+            op.action, op.index, op.revision = "load", 0, fresh.revision
+            self.assertEqual({'CANCELLED'}, op.execute(None))
+            op.action = "pause"
+            self.assertEqual({'CANCELLED'}, op.execute(None))
+            op.action = "start"
+            self.assertEqual({'FINISHED'}, op.execute(None))
+        self.assertEqual("running", fresh.status()["state"])
+        self.assertEqual(2, op.report.call_count)

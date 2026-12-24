@@ -4,6 +4,23 @@ from threading import RLock
 from .errors import InvalidTransition, LessonError, StaleRevision
 from .loader import load_lesson
 
+STATE_NAMES = {"idle": "教材なし", "ready": "開始前", "running": "実行中",
+               "paused": "中断中", "completed": "完了"}
+ACTION_NAMES = {"load": "教材の読み込み", "stop": "終了", "start": "開始", "resume": "再開",
+                "pause": "中断", "hint": "ヒント", "complete-step": "完了", "select": "ステップ選択"}
+# Action -> states in which it is allowed. Loading is refused while a lesson is
+# running or paused so progress is never discarded implicitly; stop first.
+ALLOWED = {
+    "load": ("idle", "ready", "completed"),
+    "stop": tuple(STATE_NAMES),
+    "start": ("ready", "completed"),
+    "resume": ("paused",),
+    "pause": ("running",),
+    "hint": ("running",),
+    "complete-step": ("running",),
+    "select": ("running",),
+}
+
 
 class Session:
     def __init__(self):
@@ -18,6 +35,10 @@ class Session:
         self.done = set()
         self.hints = {}
 
+    def _snapshot(self):
+        return (id(self.lesson), self.state, self.index, frozenset(self.done),
+                frozenset(self.hints.items()))
+
     def status(self):
         with self.lock:
             info = dict(state=self.state, revision=self.revision)
@@ -31,24 +52,48 @@ class Session:
                         explanation=step.explanation, shortcut=step.shortcut,
                         hints=step.hints[:shown], more=shown < len(step.hints))
 
-    def apply(self, action, value=None, revision=None):
+    def current_step(self):
+        """The step being worked on, or None when no lesson is running."""
         with self.lock:
-            if revision is not None and revision != self.revision:
-                raise StaleRevision("進捗が変わりました。表示を確認してください")
+            return self.lesson.steps[self.index] if self.state == "running" else None
+
+    def _check(self, action, revision):
+        if revision is not None and revision != self.revision:
+            raise StaleRevision("進捗が変わりました。表示を確認してください")
+        if self.state not in ALLOWED[action]:
+            hint = "先にレッスンを終了してください" if action == "load" else "表示を確認してください"
+            raise InvalidTransition(
+                f"{STATE_NAMES[self.state]}のため{ACTION_NAMES[action]}はできません。{hint}")
+
+    def apply(self, action, value=None, revision=None):
+        if action not in ALLOWED:
+            raise LessonError("不明な操作です")
+        lesson = None
+        if action == "load":
+            with self.lock:
+                self._check(action, revision)
+            # Parse up to 1 MiB outside the lock so Blender's panel drawing,
+            # which reads status() on the main thread, is not held up.
+            lesson = load_lesson(value)
+        with self.lock:
+            self._check(action, revision)
+            before = self._snapshot()
             if action == "load":
-                self._reset(load_lesson(value))
+                self._reset(lesson)
             elif action == "stop":
                 self._reset(None)
-            elif action == "start" and self.state in ("ready", "completed"):
+            elif action == "start":
                 self._reset(self.lesson)
                 self.state = "running"
-            elif action == "resume" and self.state == "paused":
+            elif action == "resume":
                 self.state = "running"
-            elif self.state == "running":
-                self._navigate(action, value)
             else:
-                raise InvalidTransition("現在の状態では操作できません")
-            self.revision += 1
+                self._navigate(action, value)
+            # A request that changes nothing (last hint already shown, selecting
+            # the current step, stop while idle) keeps the revision, so other
+            # open views are not made stale for no reason.
+            if self._snapshot() != before:
+                self.revision += 1
             return self.status()
 
     def _navigate(self, action, value):
@@ -58,6 +103,8 @@ class Session:
         elif action == "hint":
             count = self.hints.get(self.index, 0)
             self.hints[self.index] = min(count + 1, len(steps[self.index].hints))
+            if not self.hints[self.index]:
+                del self.hints[self.index]
         elif action == "complete-step":
             self.done.add(self.index)
             if len(self.done) == len(steps):
@@ -65,7 +112,7 @@ class Session:
             else:
                 while self.index in self.done:
                     self.index = (self.index + 1) % len(steps)
-        elif action == "select" and type(value) is int and 0 <= value < len(steps):
+        elif type(value) is int and 0 <= value < len(steps):  # select
             self.index = value
         else:
             raise LessonError("ステップを確認してください")

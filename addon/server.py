@@ -8,7 +8,7 @@ import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 import bpy
-from .lesson.navigator import session, refresh
+from .lesson.state import session
 from .lesson.errors import (Forbidden, LessonError, NotFound, PayloadTooLarge,
                             PreconditionRequired, UnsupportedMediaType)
 
@@ -126,7 +126,7 @@ class BlenderMentorHTTPHandler(BaseHTTPRequestHandler):
             return self._lesson_error(exc)
         except (ValueError, RecursionError) as exc:
             return self._lesson_error(LessonError(str(exc)))
-        bpy.app.timers.register(refresh, first_interval=0.001)
+        # No bpy call here: navigator's main-thread timer picks up the new revision.
         self._lesson_response(result)
 
     def _lesson_status(self):

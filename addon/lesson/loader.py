@@ -54,6 +54,10 @@ def _record(data, model, path):
 
 def load_lesson(raw):
     try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = bytes(raw).decode("utf-8-sig")  # json.loads would also accept UTF-16/32
+        if not isinstance(raw, str):
+            raise ValueError("lesson must be text")
         data = json.loads(raw)
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError) as exc:

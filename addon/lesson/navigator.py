@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import textwrap
 import bpy
-from .session import Session
+from .state import session
 
-session = Session()
+WATCH_INTERVAL = 0.1  # seconds between main-thread checks for HTTP-made changes
+OPERATOR_ACTIONS = {"start", "resume", "pause", "hint", "complete-step", "select", "stop"}
+_shown_revision = None
 
 
 def refresh():
-    """Run on Blender's main thread, including after HTTP actions."""
+    """Redraw panels and update the lesson highlight. Main thread only."""
+    global _shown_revision
     from ..ui.highlight import trigger_highlight
-    with session.lock:
-        step = session.lesson.steps[session.index] if session.state == "running" else None
+    _shown_revision = session.revision
+    step = session.current_step()
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
             area.tag_redraw()
@@ -20,14 +23,49 @@ def refresh():
         print(f"[BlenderMentor] Lesson highlight failed: {exc}")
 
 
+def _watch_session():
+    """Persistent main-thread timer.
+
+    HTTP request threads only change the session; they never call bpy. This
+    timer notices the new revision and refreshes the UI on the main thread,
+    replacing bpy.app.timers.register calls from request threads (Blender's
+    timer list is not locked, see the M1 fix report).
+    """
+    if session.revision != _shown_revision:
+        try:
+            refresh()
+        except Exception as exc:  # an exception would unregister this timer for good
+            print(f"[BlenderMentor] Lesson refresh failed: {exc}")
+    return WATCH_INTERVAL
+
+
+def register():
+    global _shown_revision
+    _shown_revision = session.revision
+    if not bpy.app.timers.is_registered(_watch_session):
+        bpy.app.timers.register(_watch_session, first_interval=WATCH_INTERVAL, persistent=True)
+
+
+def unregister():
+    if bpy.app.timers.is_registered(_watch_session):
+        bpy.app.timers.unregister(_watch_session)
+
+
 class BLENDERMENTOR_OT_lesson(bpy.types.Operator):
+    """Lesson buttons in the BlenderMentor panel"""
     bl_idname = "blendermentor.lesson"
     bl_label = "レッスン操作"
-    action: bpy.props.StringProperty()
-    index: bpy.props.IntProperty()
-    revision: bpy.props.IntProperty()
+    bl_description = "レッスンの進捗を操作します"
+    bl_options = {'INTERNAL'}
+    action: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    index: bpy.props.IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    revision: bpy.props.IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
+        # Loading needs file contents and is done from the companion page only.
+        if self.action not in OPERATOR_ACTIONS:
+            self.report({'WARNING'}, "不明な操作です")
+            return {'CANCELLED'}
         try:
             session.apply(self.action, self.index, self.revision)
         except ValueError as exc:
